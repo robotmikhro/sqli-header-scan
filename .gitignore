@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+header_sqli_evidence/
+header_sqli_results*.jsonl
+header_sqli_confirmed*.txt
+targets.txt

@@ -1,0 +1,267 @@
+# sqli-header-scan
+
+Bug-bounty grade **header-based SQL injection** scanner. Multi-path, multi-DBMS,
+time-based + error-based detection, full raw evidence capture, Burp-ready request
+export, proxy/randomize/timestamp/resume.
+
+Built for authorized security testing (bug bounty / pentest). Only run against
+systems you are authorized to test.
+
+---
+
+## What it does
+
+- Injects SQLi payloads into HTTP headers: `User-Agent`, `X-Forwarded-For`,
+  `X-Client-IP`, `X-Real-IP`, `X-Forwarded-Host`, `X-Original-URL`, `Referer`,
+  `Forwarded` (configurable).
+- Tests multiple methods: `GET`, `POST`, `PUT`, `OPTIONS`, `HEAD`, `PATCH`.
+- Tests multiple paths: `/`, `/api`, `/v1`, `/v2`, `/api/v1`, `/api/v2`, plus a
+  common API path list, or any full URL list from a crawler/wayback.
+- **Time-based detection** with strict verification: baseline vs `SLEEP(6)` vs
+  false-condition (`if(1=2)`) vs `SLEEP(3)` vs `SLEEP(0)`, medians and
+  proportionality. This is the anti-false-positive core.
+- **Error-based detection**: SQL-error regex on response body + headers, with a
+  control payload and a second-payload confirmation.
+- DBMS payload sets: MySQL, PostgreSQL, MSSQL, Oracle.
+- Encoders: `raw`, `url`, `double` (WAF/normalization bypass).
+- Full evidence: `--capture-all` saves a raw request+response for every probe
+  (files `0600`, dir `0700`), with a **Burp Repeater-ready** request line.
+- Per-host sequential requests so time-based timing is not skewed by parallel
+  traffic; threads only across hosts.
+
+---
+
+## Install
+
+Requirements: Python 3.8+.
+
+```bash
+git clone https://github.com/robotmikhro/sqli-header-scan.git
+cd sqli-header-scan
+pip install -r requirements.txt
+```
+
+Or without pip:
+
+```bash
+pip install requests urllib3
+```
+
+Verify:
+
+```bash
+python3 scanner.py --help
+```
+
+---
+
+## Quick start
+
+```bash
+# one host, default paths (/, /api, ...), GET, User-Agent, MySQL
+python3 scanner.py -f targets.txt
+
+# multi-path + multi-header + multi-DBMS
+python3 scanner.py -f targets.txt \
+  --paths /,/api,/v1,/v2,/api/v1,/api/v2 \
+  --methods GET,POST \
+  --headers User-Agent,X-Forwarded-For,X-Real-IP \
+  --dbms mysql,postgres \
+  --time-based --error-based
+
+# full evidence capture + Burp export + timestamped output
+python3 scanner.py -f targets.txt \
+  --paths /,/api,/v1,/v2 \
+  --capture-all --full-jsonl --timestamp \
+  --evidence-dir evidence/raw \
+  --out results.jsonl --vuln confirmed.txt
+```
+
+`targets.txt` = one host or base URL per line (comments with `#` ignored):
+
+```
+api.example.com
+https://console.example.com
+# staging.example.com
+```
+
+---
+
+## Modes
+
+### 1) Time-based (default)
+
+Detects blind SQLi by response delay.
+
+```bash
+python3 scanner.py -f targets.txt --time-based
+```
+
+Options:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--time-based` / `--no-time` | on | enable/disable time-based |
+| `--verify-rounds` | 5 | verification rounds per candidate |
+| `--candidate-delta` | 3.5 | attack must exceed baseline by this many seconds |
+| `--candidate-min` | 4.5 | minimum attack elapsed seconds |
+| `--confirm-delta` | 3.5 | SLEEP6 median must exceed baseline by this |
+| `--confirm-ratio` | 1.2 | SLEEP3 must be >= baseline + ratio |
+| `--negative-tolerance` | 1.5 | SLEEP0 / false-condition tolerance |
+| `--all-payloads` | off | test all time payload variants per DBMS |
+
+### 2) Error-based
+
+Detects visible SQL errors in the response (body or headers).
+
+```bash
+python3 scanner.py -f targets.txt --error-based
+```
+
+Runs once per combination (primary DBMS), with a control payload. Verdict is
+`error-probable` (not auto-`confirmed`) — review the sample payloads before
+reporting.
+
+### 3) Combined (recommended)
+
+```bash
+python3 scanner.py -f targets.txt --time-based --error-based
+```
+
+### 4) Full-evidence mode
+
+Captures **every** probe's raw request+response, not just findings.
+
+```bash
+python3 scanner.py -f targets.txt --capture-all \
+  --evidence-dir evidence/raw --max-body 200000
+```
+
+Each file contains:
+
+```
+BURP_REQUEST
+POST /api/auth/login?x=1 HTTP/1.1
+Host: api.example.com
+User-Agent: ...
+Cookie: ...
+
+test=test
+
+RESPONSE
+ok=True status=200 elapsed=0.03 len=1234 hash=...
+...response headers...
+
+body=<response body>
+```
+
+### 5) Slim / full JSONL
+
+- Default JSONL (`--out`) stores only `ok/status/elapsed/len/hash`.
+- `--full-jsonl` adds `text` (body), `headers`, `req_headers`, `req_body` to the
+  JSONL. Use when you need bodies inline (file can get large and may contain
+  sensitive data).
+
+---
+
+## Options reference
+
+| Option | Default | Purpose |
+|---|---|---|
+| `-f, --file` | — | target hosts/URLs file |
+| `--urls-file` | — | full URLs (crawl/wayback), tested as-is |
+| `--paths` | common list | comma-separated paths |
+| `--paths-file` | — | file with one path per line (overrides `--paths`) |
+| `--methods` | GET,POST,PUT,OPTIONS,HEAD,PATCH | methods |
+| `--headers` | 8 common headers | headers to inject |
+| `--dbms` | mysql | mysql,postgres,mssql,oracle |
+| `--header "K: V"` | — | static header (auth/cookie), repeatable |
+| `--header-file` | — | file of static `K: V` headers |
+| `--cookie VALUE` / `--cookie-file` | — | Cookie value (file preferred) |
+| `--proxy URL` | — | HTTP(S) proxy, e.g. `http://127.0.0.1:8080` |
+| `--threads N` | 4 | parallel hosts (each host sequential) |
+| `--delay S` | 0.2 | delay between requests |
+| `--jitter S` | 0.1 | random jitter |
+| `--timeout S` | 10 | request timeout |
+| `--follow-redirects` | off | follow redirects |
+| `--randomize` | off | shuffle host/job order |
+| `--seed N` | — | seed for `--randomize` |
+| `--timestamp` | off | append `YYYYmmdd-HHMMSS` to out/vuln names |
+| `--out FILE` | header_sqli_results.jsonl | JSONL output |
+| `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings |
+| `--evidence-dir DIR` | header_sqli_evidence | raw evidence dir (0700/0600) |
+| `--capture-all` | off | raw evidence for every probe |
+| `--max-body N` | 200000 | max response chars stored per body |
+| `--max-jobs N` | 20000 | refuse larger scans unless `--force` |
+| `--force` | off | ignore `--max-jobs` |
+| `--resume` | off | skip combinations already in `--out` |
+| `--dry-run` | off | print plan, no requests |
+
+---
+
+## Examples
+
+**Authenticated endpoint via Burp:**
+
+```bash
+python3 scanner.py -f targets.txt \
+  --paths /gateway/root/iam/getProfile --methods POST \
+  --headers X-Forwarded-For,User-Agent \
+  --header-file auth_headers.txt \
+  --proxy http://127.0.0.1:8080 \
+  --dbms mysql --time-based --error-based
+```
+
+**Crawler output (full URLs with query):**
+
+```bash
+python3 scanner.py --urls-file gau_nebius.txt \
+  --methods GET,POST \
+  --headers User-Agent,X-Forwarded-For,X-Real-IP,X-Forwarded-Host,Referer \
+  --dbms mysql,postgres --encoders raw,url \
+  --capture-all --out results.jsonl --vuln confirmed.txt
+```
+
+**Randomized, rate-limited, evidence-safe:**
+
+```bash
+python3 scanner.py -f targets.txt \
+  --randomize --seed 1337 --delay 0.5 --jitter 0.3 \
+  --capture-all --evidence-dir evidence/raw --timestamp
+```
+
+---
+
+## Output
+
+- `--out` JSONL: one record per attempt with verdict (`clean`,
+  `confirmed`, `error-probable`, `candidate-false-positive`, `unverified-error`).
+- `--vuln`: confirmed/error-probable lines only.
+- `--evidence-dir`: raw request/response files (`--capture-all`), plus a
+  consolidated `finding_<hash>.txt` per finding.
+
+Evidence files can contain credentials/PII — keep them in a protected directory
+and handle them according to your engagement rules.
+
+---
+
+## Safety / responsible use
+
+- Authorized testing only. Obtain written permission before scanning.
+- `--delay`/`--jitter`/`--max-jobs` limit load; time payloads issue multiple
+  requests per candidate.
+- Evidence may contain secrets. Store under `0700/0600`, do not commit, and
+  redact when submitting reports.
+- Verify `error-probable` manually before reporting.
+
+---
+
+## Notes / limits
+
+- Header-based SQLi only. For parameter/body SQLi, use sqlmap.
+- Timing-based verdicts depend on network stability; run on a stable connection.
+- A `--max-jobs` guard prevents accidental huge scans; pass `--force` if intended.
+
+## License
+
+MIT
