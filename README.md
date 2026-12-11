@@ -19,7 +19,8 @@ systems you are authorized to test.
   common API path list, or any full URL list from a crawler/wayback.
 - **Time-based detection** with strict verification: baseline vs `SLEEP(6)` vs
   false-condition (`if(1=2)`) vs `SLEEP(3)` vs `SLEEP(0)`, medians and
-  proportionality. This is the anti-false-positive core.
+  proportionality. `confirmed` also requires **same status**, **same body hash**,
+  and a **second independent template** confirming the same delay.
 - **Error-based detection**: SQL-error regex on response body + headers, with a
   control payload and a second-payload confirmation.
 - DBMS payload sets: MySQL, PostgreSQL, MSSQL, Oracle.
@@ -74,7 +75,7 @@ python3 scanner.py -f targets.txt \
   --paths /,/api,/v1,/v2 \
   --capture-all --full-jsonl --timestamp \
   --evidence-dir evidence/raw \
-  --out results.jsonl --vuln confirmed.txt
+  --out results.jsonl --vuln confirmed.txt --leads leads.txt
 ```
 
 `targets.txt` = one host or base URL per line (comments with `#` ignored):
@@ -106,9 +107,13 @@ Options:
 | `--candidate-delta` | 3.5 | attack must exceed baseline by this many seconds |
 | `--candidate-min` | 4.5 | minimum attack elapsed seconds |
 | `--confirm-delta` | 3.5 | SLEEP6 median must exceed baseline by this |
-| `--confirm-ratio` | 1.2 | SLEEP3 must be >= baseline + ratio |
+| `--confirm-ratio` | 1.2 | SLEEP3 must be >= baseline + this many seconds (absolute, legacy name) |
 | `--negative-tolerance` | 1.5 | SLEEP0 / false-condition tolerance |
 | `--all-payloads` | off | test all time payload variants per DBMS |
+| `--allow-status-change` | off | skip status equality (dynamic 200/302/500) |
+| `--allow-dynamic-body` | off | use body-length tolerance instead of hash |
+| `--body-len-tolerance` | 0.1 | allowed length delta with `--allow-dynamic-body` |
+| `--no-second-template` | off | disable second independent template |
 
 > If `--timeout` is below 9s while time-based testing is enabled, the tool raises it to 9s.
 > A `SLEEP(6)` attack must be allowed to finish; a 5–6s timeout turns a real
@@ -129,7 +134,7 @@ python3 scanner.py -f targets.txt --error-based
 
 Runs once per combination (primary DBMS), with a control payload. Verdict is
 `error-probable` (not auto-`confirmed`) — review the sample payloads before
-reporting.
+reporting. `error-probable` is written to `--leads`, never `--vuln`.
 
 ### 3) Combined (recommended)
 
@@ -235,7 +240,17 @@ python3 scanner.py --urls-file gau_nebius.txt \
   --methods GET,POST \
   --headers User-Agent,X-Forwarded-For,X-Real-IP,X-Forwarded-Host,Referer \
   --dbms mysql,postgres --encoders raw,url \
-  --capture-all --out results.jsonl --vuln confirmed.txt
+  --capture-all --out results.jsonl --vuln confirmed.txt --leads leads.txt
+```
+
+**JSON API endpoint (needs a valid body):**
+
+```bash
+python3 scanner.py -f targets.txt \
+  --paths /api/auth/login --methods POST \
+  --headers X-Forwarded-For,User-Agent \
+  --json-body '{"user":"test","password":"test"}' \
+  --time-based --error-based --timeout 10
 ```
 
 **Randomized, rate-limited, evidence-safe:**
@@ -282,6 +297,9 @@ and handle them according to your engagement rules.
 - Findings are persisted when a host finishes all its jobs; killing the process mid-host can
   lose that host's records. Use `--resume` for long runs.
 - 429/503 responses are recorded as-is; there is no automatic backoff.
+- Second-template confirmation is strict; disable it with `--no-second-template`
+  when the alternate syntax is unsupported (e.g. Postgres stacked queries), or use
+  `--all-payloads` to test each template independently.
 - Timing-based verdicts depend on network stability; run on a stable connection.
 - A `--max-jobs` guard prevents accidental huge scans; pass `--force` if intended.
 
