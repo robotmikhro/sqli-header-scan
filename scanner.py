@@ -216,7 +216,15 @@ def probe(url, method, header, value, static_headers, args, capture=False):
     headers[header] = value
     headers.setdefault("Cache-Control", "no-cache")
     headers.setdefault("Pragma", "no-cache")
-    data = {"test": "test"} if method in ("POST", "PUT", "PATCH") else None
+    data = None
+    if method in ("POST", "PUT", "PATCH"):
+        if getattr(args, "json_body", None) is not None:
+            data = args.json_body
+            headers.setdefault("Content-Type", "application/json")
+        elif getattr(args, "data", None) is not None:
+            data = args.data
+        else:
+            data = {"test": "test"}
     need_capture = capture or args.capture_all or args.full_jsonl
     started = time.monotonic()
     try:
@@ -477,6 +485,8 @@ def main():
     p.add_argument("--header-file", action="append", default=[], help="file with static 'K: V' headers")
     p.add_argument("--cookie", help="Cookie header value (argv; prefer --cookie-file)")
     p.add_argument("--cookie-file", help="file containing the Cookie header value")
+    p.add_argument("--data", help="raw body for POST/PUT/PATCH (overrides the default form body)")
+    p.add_argument("--json-body", help="JSON body for POST/PUT/PATCH (sets Content-Type: application/json)")
     p.add_argument("--proxy", help="HTTP(S) proxy for Burp/ZAP, e.g. http://127.0.0.1:8080")
     p.add_argument("--time-based", action="store_true", default=True)
     p.add_argument("--no-time", dest="time_based", action="store_false")
@@ -510,6 +520,11 @@ def main():
 
     if not args.file and not args.urls_file:
         p.error("provide -f targets and/or --urls-file")
+
+    if args.time_based and args.timeout < 9.0:
+        log("[warn] --timeout %.1fs is below SLEEP(6)+margin; using 9.0s to avoid false negatives"
+            % args.timeout)
+        args.timeout = 9.0
 
     if args.timestamp:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")

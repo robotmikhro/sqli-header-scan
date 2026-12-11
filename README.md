@@ -110,6 +110,10 @@ Options:
 | `--negative-tolerance` | 1.5 | SLEEP0 / false-condition tolerance |
 | `--all-payloads` | off | test all time payload variants per DBMS |
 
+> If `--timeout` is below 9s while time-based testing is enabled, the tool raises it to 9s.
+> A `SLEEP(6)` attack must be allowed to finish; a 5–6s timeout turns a real
+> vulnerability into a false negative.
+
 ### 2) Error-based
 
 Detects visible SQL errors in the response (body or headers).
@@ -178,6 +182,8 @@ body=<response body>
 | `--header "K: V"` | — | static header (auth/cookie), repeatable |
 | `--header-file` | — | file of static `K: V` headers |
 | `--cookie VALUE` / `--cookie-file` | — | Cookie value (file preferred) |
+| `--data BODY` | — | raw body for POST/PUT/PATCH |
+| `--json-body JSON` | — | JSON body (sets `Content-Type: application/json`) |
 | `--proxy URL` | — | HTTP(S) proxy, e.g. `http://127.0.0.1:8080` |
 | `--threads N` | 4 | parallel hosts (each host sequential) |
 | `--delay S` | 0.2 | delay between requests |
@@ -259,6 +265,12 @@ and handle them according to your engagement rules.
 ## Notes / limits
 
 - Header-based SQLi only. For parameter/body SQLi, use sqlmap.
+- Cloudflare/WAF 403 responses are recorded, but the payload may never reach the backend.
+  A 403-dominant run is **not tested**, not `clean`; find the origin IP or bypass the WAF first.
+- POST/PUT/PATCH use a form body by default; for JSON APIs pass `--json-body '{"k":"v"}'`.
+- Findings are persisted when a host finishes all its jobs; killing the process mid-host can
+  lose that host's records. Use `--resume` for long runs.
+- 429/503 responses are recorded as-is; there is no automatic backoff.
 - Timing-based verdicts depend on network stability; run on a stable connection.
 - A `--max-jobs` guard prevents accidental huge scans; pass `--force` if intended.
 
