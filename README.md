@@ -114,6 +114,11 @@ Options:
 > A `SLEEP(6)` attack must be allowed to finish; a 5–6s timeout turns a real
 > vulnerability into a false negative.
 
+`confirmed` also requires baseline/attack **status equality**, **body-hash equality**, and a
+**second independent template** that confirms the same delay. Use `--allow-status-change`,
+`--allow-dynamic-body`, or `--no-second-template` only when the target legitimately changes
+status/body between requests or when the second template is unsupported.
+
 ### 2) Error-based
 
 Detects visible SQL errors in the response (body or headers).
@@ -192,9 +197,14 @@ body=<response body>
 | `--follow-redirects` | off | follow redirects |
 | `--randomize` | off | shuffle host/job order |
 | `--seed N` | — | seed for `--randomize` |
-| `--timestamp` | off | append `YYYYmmdd-HHMMSS` to out/vuln names |
+| `--timestamp` | off | append `YYYYmmdd-HHMMSS` to out/vuln/leads names |
 | `--out FILE` | header_sqli_results.jsonl | JSONL output |
-| `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings |
+| `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
+| `--leads FILE` | header_sqli_leads.txt | error-probable leads (separate) |
+| `--allow-status-change` | off | skip baseline/attack status equality for time confirmation |
+| `--allow-dynamic-body` | off | allow body changes; use length tolerance instead of body hash |
+| `--body-len-tolerance` | 0.1 | allowed body length delta with `--allow-dynamic-body` |
+| `--no-second-template` | off | disable second independent time-template confirmation |
 | `--evidence-dir DIR` | header_sqli_evidence | raw evidence dir (0700/0600) |
 | `--capture-all` | off | raw evidence for every probe |
 | `--max-body N` | 200000 | max response chars stored per body |
@@ -242,7 +252,8 @@ python3 scanner.py -f targets.txt \
 
 - `--out` JSONL: one record per attempt with verdict (`clean`,
   `confirmed`, `error-probable`, `candidate-false-positive`, `unverified-error`).
-- `--vuln`: confirmed/error-probable lines only.
+- `--vuln`: **confirmed** findings only.
+- `--leads`: **error-probable** leads only (manual review; not confirmed).
 - `--evidence-dir`: raw request/response files (`--capture-all`), plus a
   consolidated `finding_<hash>.txt` per finding.
 
