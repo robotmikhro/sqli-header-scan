@@ -225,7 +225,105 @@ Scale: 1 URL x 1 path = **576 jobs / 9,648 base requests**; multiply by paths an
 targets. Run `--dry-run` first. `--max-jobs 0` disables the guard; `--force` is
 only for a deliberate unlimited run. Add `--capture-all`/`--full-jsonl` only for
 small scopes, and `--json-body`/`--header-file`/`--cookie-file` for body/auth.
-For UNION/OAST/parameter/body SQLi, use sqlmap.
+
+### What a comprehensive run actually covers
+
+| Technique | DBMS | Notes |
+|---|---|---|
+| Time-based | **all selected** | DBMS-specific; 9 templates across 4 DBMS; `--all-time-templates` |
+| Error-based | **primary only** | payloads are DBMS-agnostic; 8 with `--all-error-payloads`; control + >=2 hits |
+| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs; stops at first matching pair |
+| Encoders | all selected | raw/url/double; each multiplies the job matrix |
+| Headers | 8 | one at a time; Host/Cookie/Authorization are not payload-injected |
+| Methods | 6 | HEAD/OPTIONS have no body; error/boolean are weak there |
+
+Time templates are DBMS-specific, so they run for every selected DBMS. Error and
+boolean payloads are generic HTTP requests; running them once is intentional.
+Duplicating them per DBMS sends identical requests and adds no accuracy.
+
+### Recommended phased workflow
+
+Set the header list once in the shell:
+
+```bash
+HEADERS='User-Agent,X-Forwarded-For,X-Client-IP,X-Real-IP,X-Forwarded-Host,X-Original-URL,Referer,Forwarded'
+```
+
+1. **Broad pass** (fast, all hosts/URLs):
+
+```bash
+python3 scanner.py -f targets.txt --paths-file paths.txt \
+  --methods GET \
+  --headers 'User-Agent,X-Forwarded-For,X-Client-IP' \
+  --dbms mysql --time-based --error-based \
+  --timeout 10 --threads 8 --out broad.jsonl --leads broad_leads.txt
+```
+
+2. **Deep pass** on candidates/high-value hosts:
+
+```bash
+python3 scanner.py --urls-file candidates.txt \
+  --methods GET,POST \
+  --headers "$HEADERS" \
+  --dbms mysql,postgres --encoders raw,url \
+  --time-based --error-based --boolean-based \
+  --all-time-templates --all-error-payloads \
+  --verify-rounds 5 --boolean-rounds 3 \
+  --timeout 12 --threads 8 --out deep.jsonl \
+  --vuln deep_vuln.txt --leads deep_leads.txt
+```
+
+3. **All-DBMS time** (only time is DBMS-specific):
+
+```bash
+python3 scanner.py --urls-file time_candidates.txt \
+  --methods GET --headers "$HEADERS" \
+  --dbms mysql,postgres,mssql,oracle --encoders raw,url \
+  --time-based --all-time-templates \
+  --timeout 12 --threads 8 --out time_all.jsonl
+```
+
+4. **Body/auth-specific endpoints** (separate runs; one body per run):
+
+```bash
+python3 scanner.py --urls-file json_endpoints.txt \
+  --methods POST --headers "$HEADERS" \
+  --json-body '{"user":"test","password":"test"}' \
+  --header-file auth_headers.txt \
+  --time-based --error-based --timeout 12
+```
+
+5. **Out of scope here** (UNION, OAST, parameter/body SQLi): sqlmap with
+   `--headers="User-Agent: *" --technique=BEUST`.
+
+### Body, auth, redirects, evidence
+
+- POST/PUT/PATCH use a form body by default; use `--json-body`/`--data` for a
+  JSON/raw body. One body per run; different endpoint schemas need separate runs.
+- `--header-file`/`--cookie-file` for authenticated endpoints.
+- `--follow-redirects` if the target redirects (301/302) to the real app.
+- `--capture-all` saves every probe (huge); `--full-jsonl` puts bodies into JSONL.
+- `--resume` continues a long run; records are written per combination.
+- `--vuln` = time confirmed only; `--leads` = error/boolean probable.
+
+### What is not covered
+
+- Parameter/body SQLi, UNION-based, stacked (beyond some time templates),
+  out-of-band/OAST, second-order.
+- Host/Cookie/Authorization header injection (static via `--header-file` /
+  `--cookie-file`, not payload-injected).
+- Per-path body schemas (one body per run).
+- WAF/origin bypass. A 403-dominant host is **not tested**, not clean; find the
+  origin IP or bypass the WAF first.
+
+### Safety / scale checklist
+
+- `--dry-run` first; it prints base requests and verification cost per candidate.
+- 1 URL x 1 path with the full matrix = **576 jobs / 9,648 base requests**.
+  Multiply by paths x targets; verification is extra.
+- Keep `--max-jobs` finite; `0` disables the guard; `--force` is redundant with 0.
+- Split by host/path; add `--resume`; use `--delay`/`--jitter` and `--proxy`.
+- `--timeout` must exceed SLEEP(6); the tool raises <9s to 9s.
 
 ---
 
