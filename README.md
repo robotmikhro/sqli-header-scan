@@ -1,8 +1,8 @@
 # sqli-header-scan
 
 Bug-bounty grade **header-based SQL injection** scanner. Multi-path, multi-DBMS,
-time-based + error-based detection, full raw evidence capture, Burp-ready request
-export, proxy/randomize/timestamp/resume.
+time-based + error-based + simple boolean-based detection, full raw evidence capture,
+Burp-ready request export, proxy/randomize/timestamp/resume.
 
 Built for authorized security testing (bug bounty / pentest). Only run against
 systems you are authorized to test.
@@ -23,6 +23,10 @@ systems you are authorized to test.
   and a **second independent template** confirming the same delay.
 - **Error-based detection**: SQL-error regex on response body + headers, with a
   control payload and a second-payload confirmation.
+- **Simple boolean-based blind**: true/false payload pairs (including the
+  `-5127 OR 2687=2687` / `...2688` shape from HackerOne #2597543), repeated
+  rounds, stable-baseline comparison. Verdict is `boolean-probable` (lead), not
+  auto-confirmed.
 - DBMS payload sets: MySQL, PostgreSQL, MSSQL, Oracle.
 - Encoders: `raw`, `url`, `double` (WAF/normalization bypass).
 - Full evidence: `--capture-all` saves a raw request+response for every probe
@@ -136,6 +140,17 @@ Runs once per combination (primary DBMS), with a control payload. Verdict is
 `error-probable` (not auto-`confirmed`) — review the sample payloads before
 reporting. `error-probable` is written to `--leads`, never `--vuln`.
 
+### 2b) Boolean-based (simple)
+
+```bash
+python3 scanner.py -f targets.txt --boolean-based --headers User-Agent
+```
+
+Sends true/false pairs per configured header and repeats `--boolean-rounds`
+(default 3). A pair is reported as `boolean-probable` only when the baseline is
+stable, true/false differ consistently, and one side matches the baseline.
+This is a simple heuristic, not a sqlmap replacement; verify manually.
+
 ### 3) Combined (recommended)
 
 ```bash
@@ -194,6 +209,8 @@ body=<response body>
 | `--cookie VALUE` / `--cookie-file` | — | Cookie value (file preferred) |
 | `--data BODY` | — | raw body for POST/PUT/PATCH |
 | `--json-body JSON` | — | JSON body (sets `Content-Type: application/json`) |
+| `--boolean-based` | off | simple boolean-based blind pairs |
+| `--boolean-rounds N` | 3 | rounds per boolean pair |
 | `--proxy URL` | — | HTTP(S) proxy, e.g. `http://127.0.0.1:8080` |
 | `--threads N` | 4 | parallel hosts (each host sequential) |
 | `--delay S` | 0.2 | delay between requests |
@@ -205,7 +222,7 @@ body=<response body>
 | `--timestamp` | off | append `YYYYmmdd-HHMMSS` to out/vuln/leads names |
 | `--out FILE` | header_sqli_results.jsonl | JSONL output |
 | `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
-| `--leads FILE` | header_sqli_leads.txt | error-probable leads (separate) |
+| `--leads FILE` | header_sqli_leads.txt | error-probable / boolean-probable leads |
 | `--allow-status-change` | off | skip baseline/attack status equality for time confirmation |
 | `--allow-dynamic-body` | off | allow body changes; use length tolerance instead of body hash |
 | `--body-len-tolerance` | 0.1 | allowed body length delta with `--allow-dynamic-body` |
@@ -253,6 +270,14 @@ python3 scanner.py -f targets.txt \
   --time-based --error-based --timeout 10
 ```
 
+**Boolean-based blind (User-Agent, report-style):**
+
+```bash
+python3 scanner.py -f targets.txt \
+  --paths / --methods GET --headers User-Agent \
+  --boolean-based --boolean-rounds 3 --timeout 10
+```
+
 **Randomized, rate-limited, evidence-safe:**
 
 ```bash
@@ -266,9 +291,10 @@ python3 scanner.py -f targets.txt \
 ## Output
 
 - `--out` JSONL: one record per attempt with verdict (`clean`,
-  `confirmed`, `error-probable`, `candidate-false-positive`, `unverified-error`).
+  `confirmed`, `error-probable`, `boolean-probable`,
+  `candidate-false-positive`, `unverified-error`).
 - `--vuln`: **confirmed** findings only.
-- `--leads`: **error-probable** leads only (manual review; not confirmed).
+- `--leads`: **error-probable** and **boolean-probable** leads only (manual review; not confirmed).
 - `--evidence-dir`: raw request/response files (`--capture-all`), plus a
   consolidated `finding_<hash>.txt` per finding.
 
@@ -297,6 +323,9 @@ and handle them according to your engagement rules.
 - Findings are persisted when a host finishes all its jobs; killing the process mid-host can
   lose that host's records. Use `--resume` for long runs.
 - 429/503 responses are recorded as-is; there is no automatic backoff.
+- Boolean-based mode is a simple true/false heuristic (stable baseline + consistent
+  difference + one side matching baseline). Dynamic pages can produce false
+  negatives/positives; verify manually. It is not a sqlmap replacement.
 - Second-template confirmation is strict; disable it with `--no-second-template`
   when the alternate syntax is unsupported (e.g. Postgres stacked queries), or use
   `--all-payloads` to test each template independently.
