@@ -358,6 +358,8 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--methods` | GET,POST,PUT,OPTIONS,HEAD,PATCH | methods |
 | `--headers` | 8 common headers | headers to inject |
 | `--dbms` | mysql | mysql,postgres,mssql,oracle |
+| `--time-based` / `--no-time` | on | enable/disable time-based detection |
+| `--error-based` | off | error-based detection |
 | `--all-time-templates` / `--all-payloads` | off | all time templates per DBMS |
 | `--all-error-payloads` | off | all 8 error payloads (default first 3) |
 | `--header "K: V"` | — | static header (auth/cookie), repeatable |
@@ -373,6 +375,12 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--delay S` | 0.2 | delay between requests |
 | `--jitter S` | 0.1 | random jitter |
 | `--timeout S` | 10 | request timeout |
+| `--verify-rounds N` | 5 | verification rounds per time candidate |
+| `--candidate-delta S` | 3.5 | attack-baseline delay delta to consider a candidate |
+| `--candidate-min S` | 4.5 | minimum attack elapsed seconds |
+| `--confirm-delta S` | 3.5 | SLEEP6 median must exceed baseline by this |
+| `--confirm-ratio S` | 1.2 | SLEEP3 must exceed baseline by this many seconds (absolute, legacy name) |
+| `--negative-tolerance S` | 1.5 | SLEEP0/false-condition tolerance |
 | `--follow-redirects` | off | follow redirects |
 | `--randomize` | off | shuffle host/job order |
 | `--seed N` | — | seed for `--randomize` |
@@ -486,7 +494,8 @@ and handle them according to your engagement rules.
 - Resume and evidence include a short `config` hash (auth headers/cookies, body,
   proxy, redirects, timeout, verification rounds, thresholds, allow flags).
   Changing any of them forces re-test; changing only
-  `--all-time-templates`/`--all-error-payloads` is handled by coverage.
+  `--all-time-templates`/`--all-error-payloads`/`--all-boolean-pairs` is handled
+  by coverage.
 - Time-based false/zero controls are checked for delay; status/body checks cover
   true6/true3. A payload-specific tarpit could still produce a false positive;
   the second template and status/body checks reduce it.
