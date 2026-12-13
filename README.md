@@ -150,9 +150,11 @@ python3 scanner.py -f targets.txt --boolean-based --headers User-Agent
 ```
 
 Sends true/false pairs per configured header and repeats `--boolean-rounds`
-(default 3). A pair is reported as `boolean-probable` only when the baseline is
-stable, true/false differ consistently, and one side matches the baseline.
-This is a simple heuristic, not a sqlmap replacement; verify manually.
+(default 3). By default it stops at the first matching pair; use
+`--all-boolean-pairs` to test all 5 pairs. A pair is reported as
+`boolean-probable` only when the baseline is stable, true/false differ
+consistently, and one side matches the baseline. This is a simple heuristic,
+not a sqlmap replacement; verify manually.
 
 ### 3) Combined (recommended)
 
@@ -210,7 +212,7 @@ python3 scanner.py -f targets.txt \
   --dbms 'mysql,postgres,mssql,oracle' \
   --encoders 'raw,url,double' \
   --time-based --error-based --boolean-based \
-  --all-time-templates --all-error-payloads \
+  --all-time-templates --all-error-payloads --all-boolean-pairs \
   --verify-rounds 5 --boolean-rounds 3 \
   --timeout 12 --delay 0.1 --jitter 0.1 --threads 8 \
   --max-jobs 50000 \
@@ -232,7 +234,7 @@ small scopes, and `--json-body`/`--header-file`/`--cookie-file` for body/auth.
 |---|---|---|
 | Time-based | **all selected** | DBMS-specific; 9 templates across 4 DBMS; `--all-time-templates` |
 | Error-based | **primary only** | payloads are DBMS-agnostic; 8 with `--all-error-payloads`; control + >=2 hits |
-| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs; stops at first matching pair |
+| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs; default stops at first match; `--all-boolean-pairs` tests all |
 | Encoders | all selected | raw/url/double; each multiplies the job matrix |
 | Headers | 8 | one at a time; Host/Cookie/Authorization are not payload-injected |
 | Methods | 6 | HEAD/OPTIONS have no body; error/boolean are weak there |
@@ -267,7 +269,7 @@ python3 scanner.py --urls-file candidates.txt \
   --headers "$HEADERS" \
   --dbms mysql,postgres --encoders raw,url \
   --time-based --error-based --boolean-based \
-  --all-time-templates --all-error-payloads \
+  --all-time-templates --all-error-payloads --all-boolean-pairs \
   --verify-rounds 5 --boolean-rounds 3 \
   --timeout 12 --threads 8 --out deep.jsonl \
   --vuln deep_vuln.txt --leads deep_leads.txt
@@ -324,6 +326,9 @@ python3 scanner.py --urls-file json_endpoints.txt \
 - Keep `--max-jobs` finite; `0` disables the guard; `--force` is redundant with 0.
 - Split by host/path; add `--resume`; use `--delay`/`--jitter` and `--proxy`.
 - `--timeout` must exceed SLEEP(6); the tool raises <9s to 9s.
+- Output parent directories are created automatically; `--out`/`--vuln`/`--leads`
+  must be distinct and not directories; `--evidence-dir` must not be a file or
+  conflict with them.
 
 ---
 
@@ -333,7 +338,7 @@ python3 scanner.py --urls-file json_endpoints.txt \
 |---|---|---|---|
 | Time templates | 9 (mysql 3, postgres 2, mssql 2, oracle 2) | first template per selected DBMS | `--all-time-templates` (alias `--all-payloads`) |
 | Error payloads | 8 | first 3 (`'`, `"`, `')`) | `--all-error-payloads` |
-| Boolean pairs | 5 pairs / 10 strings | `--boolean-based` tests pairs until first match | same |
+| Boolean pairs | 5 pairs / 10 strings | first matching pair | `--all-boolean-pairs` |
 | Encoders | 3 (raw/url/double) | `--encoders` selected | same |
 | Injectable headers | 8 default | `--headers` selected | same |
 
@@ -362,6 +367,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--json-body JSON` | — | JSON body (sets `Content-Type: application/json`) |
 | `--boolean-based` | off | simple boolean-based blind pairs |
 | `--boolean-rounds N` | 3 | rounds per boolean pair |
+| `--all-boolean-pairs` | off | test all 5 boolean pairs (default stops at first match) |
 | `--proxy URL` | — | HTTP(S) proxy, e.g. `http://127.0.0.1:8080` |
 | `--threads N` | 4 | parallel hosts (each host sequential) |
 | `--delay S` | 0.2 | delay between requests |
@@ -448,6 +454,10 @@ python3 scanner.py -f targets.txt \
 - `--leads`: **error-probable** and **boolean-probable** leads only (manual review; not confirmed).
 - `--evidence-dir`: raw request/response files (`--capture-all`), plus a
   consolidated `finding_<hash>.txt` per finding.
+- Parent directories for `--out`, `--vuln`, and `--leads` are created
+  automatically. Those three paths must be distinct and must not be directories;
+  `--evidence-dir` must not be a file or conflict with them.
+- JSONL records include `coverage` and `config`; evidence files include `config`.
 
 Evidence files can contain credentials/PII — keep them in a protected directory
 and handle them according to your engagement rules.

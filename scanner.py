@@ -484,6 +484,7 @@ def verify_boolean(url, method, header, encoder, static_headers, args):
         return [{"status": x.get("status"), "hash": x.get("hash"), "len": x.get("len")}
                 for x in items]
 
+    matches = []
     for true_p, false_p, tag in BOOLEAN_PAIRS:
         bases, trues, falses = [], [], []
         ok = True
@@ -507,7 +508,7 @@ def verify_boolean(url, method, header, encoder, static_headers, args):
         false_matches = all(_same_response(b, f, args) for b, f in zip(bases, falses))
         if true_matches == false_matches:
             continue
-        return "boolean-probable", {
+        match = {
             "pair": tag,
             "true_payload": true_p,
             "false_payload": false_p,
@@ -516,6 +517,14 @@ def verify_boolean(url, method, header, encoder, static_headers, args):
             "true": brief(trues),
             "false": brief(falses),
         }
+        matches.append(match)
+        if not getattr(args, "all_boolean_pairs", False):
+            return "boolean-probable", match
+    if matches:
+        meta = dict(matches[0])
+        meta["pairs"] = matches
+        meta["pairs_matched"] = len(matches)
+        return "boolean-probable", meta
     return "clean", {"rounds": rounds, "pairs_tested": len(BOOLEAN_PAIRS)}
 
 
@@ -567,7 +576,7 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args):
             "mode": "boolean", "url": url, "method": method, "header": header,
             "dbms": dbms, "encoder": encoder, "payload": payload,
             "baseline": record_result(baseline, args), "attack": None,
-            "coverage": "default",
+            "coverage": ("boolall" if getattr(args, "all_boolean_pairs", False) else "default"),
             "config": getattr(args, "config_hash", ""),
             "verdict": verdict, "verification": verification,
         })
@@ -616,7 +625,8 @@ def coverage_done(done, base, mode, desired, config):
         "first": ("first", "all"),
         "all": ("all",),
         "first3": ("first3", "all"),
-        "default": ("default",),
+        "default": ("default", "boolall"),
+        "boolall": ("boolall",),
     }
     return any(base + (mode, cov, config) in done for cov in covers.get(desired, (desired,)))
 
@@ -789,6 +799,37 @@ def persist_records(recs, args):
                 pass
 
 
+def ensure_parent(path):
+    if not path:
+        return
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+
+def validate_output_paths(args, p):
+    if not args.out:
+        p.error("--out must not be empty")
+    if not args.evidence_dir:
+        p.error("--evidence-dir must not be empty")
+    entries = [("--out", args.out), ("--vuln", args.vuln), ("--leads", args.leads)]
+    seen = {}
+    for flag, path in entries:
+        if not path:
+            continue
+        real = os.path.realpath(os.path.abspath(path))
+        if os.path.isdir(real):
+            p.error("%s is a directory: %s" % (flag, path))
+        if real in seen:
+            p.error("%s and %s point to the same path: %s" % (seen[real], flag, path))
+        seen[real] = flag
+    ev = os.path.realpath(os.path.abspath(args.evidence_dir))
+    if os.path.isfile(ev):
+        p.error("--evidence-dir is a file: %s" % args.evidence_dir)
+    if ev in seen:
+        p.error("--evidence-dir conflicts with %s: %s" % (seen[ev], args.evidence_dir))
+
+
 def main():
     p = argparse.ArgumentParser(description="Bug-bounty header SQLi scanner (multi-path, multi-DBMS, time+error+boolean, full evidence).")
     p.add_argument("-f", "--file", help="targets file (host or base URL per line)")
@@ -813,6 +854,8 @@ def main():
                    help="simple boolean-based blind payload pairs (report-inspired)")
     p.add_argument("--boolean-rounds", type=int, default=3,
                    help="rounds per boolean payload pair")
+    p.add_argument("--all-boolean-pairs", action="store_true",
+                   help="test all boolean pairs instead of stopping at the first match")
     p.add_argument("--all-time-templates", "--all-payloads", dest="all_payloads",
                    action="store_true",
                    help="test all time templates per DBMS (alias: --all-payloads)")
@@ -874,6 +917,8 @@ def main():
             args.leads = timestamp_path(args.leads, stamp)
         if args.resume:
             log("[warn] --timestamp with --resume uses a new output name; previous run may not be found")
+
+    validate_output_paths(args, p)
 
     if args.randomize:
         random.seed(args.seed) if args.seed is not None else random.seed()
@@ -957,6 +1002,12 @@ def main():
         p.error("planned requests %d exceed --max-jobs %d; narrow paths/methods/headers or pass --force"
                 % (planned, args.max_jobs))
 
+    try:
+        for path in (args.out, args.vuln, args.leads):
+            ensure_parent(path)
+    except OSError as exc:
+        p.error("cannot create output directory: %s" % exc)
+
     done = load_done(args.out) if args.resume else set()
     if not args.resume:
         open(args.out, "w", encoding="utf-8").close()
@@ -993,7 +1044,7 @@ def main():
             if error_mode:
                 modes.append(("error", "all" if getattr(args, "all_error_payloads", False) else "first3"))
             if boolean_mode:
-                modes.append(("boolean", "default"))
+                modes.append(("boolean", "boolall" if getattr(args, "all_boolean_pairs", False) else "default"))
             base_key = (u, method, header, dbms, encoder)
             if modes and all(coverage_done(done, base_key, m, c, args.config_hash)
                              for m, c in modes):
