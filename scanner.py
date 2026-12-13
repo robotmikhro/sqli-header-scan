@@ -23,7 +23,7 @@ Hunting-first, evidence-first:
   * auth secrets from files (--header-file, --cookie-file) to keep argv clean
   * --max-jobs base-request guard (default 20000) unless --force; dry-run shows the plan
   * DBMS: mysql, postgres, mssql, oracle; encoders: raw, url, double
-  * coverage-aware resume from JSONL; rate delay/jitter; configurable methods/headers/paths
+  * config+coverage-aware resume from JSONL; rate delay/jitter; configurable methods/headers/paths
 
 Usage:
   python3 header_sqli_power.py -f hosts.txt --paths /,/api,/v1,/v2 --capture-all
@@ -169,6 +169,35 @@ def get_proxies(args):
     if getattr(args, "proxy", None):
         return {"http": args.proxy, "https": args.proxy}
     return None
+
+
+def build_config_hash(args, static_headers):
+    """Hash request-shaping + detection settings that affect verdicts.
+
+    Coverage flags (--all-time-templates/--all-error-payloads) and technique
+    toggles are intentionally excluded; they are handled by mode/coverage keys.
+    """
+    material = {
+        "static_headers": static_headers,
+        "data": getattr(args, "data", None),
+        "json_body": getattr(args, "json_body", None),
+        "proxy": getattr(args, "proxy", None),
+        "follow_redirects": bool(getattr(args, "follow_redirects", False)),
+        "timeout": getattr(args, "timeout", 10.0),
+        "verify_rounds": getattr(args, "verify_rounds", 5),
+        "boolean_rounds": getattr(args, "boolean_rounds", 3),
+        "candidate_delta": getattr(args, "candidate_delta", 3.5),
+        "candidate_min": getattr(args, "candidate_min", 4.5),
+        "confirm_delta": getattr(args, "confirm_delta", 3.5),
+        "confirm_ratio": getattr(args, "confirm_ratio", 1.2),
+        "negative_tolerance": getattr(args, "negative_tolerance", 1.5),
+        "require_second_template": bool(getattr(args, "require_second_template", True)),
+        "allow_status_change": bool(getattr(args, "allow_status_change", False)),
+        "allow_dynamic_body": bool(getattr(args, "allow_dynamic_body", False)),
+        "body_len_tolerance": getattr(args, "body_len_tolerance", 0.1),
+    }
+    blob = json.dumps(material, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
 def burp_request(method, url, req_headers, req_body):
@@ -516,6 +545,7 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args):
                 "baseline": record_result(baseline, args),
                 "attack": record_result(attack, args),
                 "coverage": ("all" if args.all_payloads else "first"),
+                "config": getattr(args, "config_hash", ""),
                 "verdict": verdict, "verification": verification,
             })
     if error_mode:
@@ -526,6 +556,7 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args):
             "dbms": dbms, "encoder": encoder, "payload": "error-payload-set",
             "baseline": record_result(baseline, args), "attack": None,
             "coverage": ("all" if getattr(args, "all_error_payloads", False) else "first3"),
+            "config": getattr(args, "config_hash", ""),
             "verdict": verdict, "verification": verification,
         })
     if boolean_mode:
@@ -537,6 +568,7 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args):
             "dbms": dbms, "encoder": encoder, "payload": payload,
             "baseline": record_result(baseline, args), "attack": None,
             "coverage": "default",
+            "config": getattr(args, "config_hash", ""),
             "verdict": verdict, "verification": verification,
         })
     return records
@@ -571,7 +603,7 @@ def load_done(path):
                     r = json.loads(line)
                     done.add((r.get("url"), r.get("method"), r.get("header"),
                               r.get("dbms"), r.get("encoder"), r.get("mode"),
-                              r.get("coverage", "")))
+                              r.get("coverage", ""), r.get("config", "")))
                 except Exception:
                     pass
     except FileNotFoundError:
@@ -579,14 +611,14 @@ def load_done(path):
     return done
 
 
-def coverage_done(done, base, mode, desired):
+def coverage_done(done, base, mode, desired, config):
     covers = {
         "first": ("first", "all"),
         "all": ("all",),
         "first3": ("first3", "all"),
         "default": ("default",),
     }
-    return any(base + (mode, cov) in done for cov in covers.get(desired, (desired,)))
+    return any(base + (mode, cov, config) in done for cov in covers.get(desired, (desired,)))
 
 
 def save_evidence(rec, static_headers, args):
@@ -602,6 +634,7 @@ def save_evidence(rec, static_headers, args):
         header = rec.get("header")
         encoder = rec.get("encoder") or "raw"
         mode = rec.get("mode") or ""
+        config = rec.get("config") or getattr(args, "config_hash", "")
         payload = rec.get("payload") or ""
         if mode == "error":
             hits = [s.get("payload")
@@ -609,8 +642,8 @@ def save_evidence(rec, static_headers, args):
                     if s.get("hit")]
             payload = encode_value(hits[0] if hits else ERROR_PAYLOADS[0], encoder)
         key = hashlib.sha1(
-            ("%s|%s|%s|%s|%s|%s|%s" % (url, method, header, rec.get("dbms"),
-                                        encoder, mode, payload)).encode()
+            ("%s|%s|%s|%s|%s|%s|%s|%s" % (url, method, header, rec.get("dbms"),
+                                           encoder, mode, payload, config)).encode()
         ).hexdigest()[:16]
         path = os.path.join(args.evidence_dir, "finding_" + key + ".txt")
         baseline = probe(url, method, header, encode_value(BASE_HEADERS[header], encoder),
@@ -631,9 +664,9 @@ def save_evidence(rec, static_headers, args):
 
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(
-                "url=%s\nmethod=%s\nheader=%s\nencoder=%s\ndbms=%s\nmode=%s\nverdict=%s\npayload=%s\nverification=%s\n\n"
+                "url=%s\nmethod=%s\nheader=%s\nencoder=%s\ndbms=%s\nmode=%s\nconfig=%s\nverdict=%s\npayload=%s\nverification=%s\n\n"
                 % (url, method, header, encoder, rec.get("dbms"), rec.get("mode"),
-                   rec.get("verdict"), payload,
+                   config, rec.get("verdict"), payload,
                    json.dumps(rec.get("verification"), ensure_ascii=False))
             )
             fh.write(fmt("BASELINE", baseline))
@@ -658,8 +691,10 @@ def save_boolean_evidence(rec, static_headers, args):
         method = rec.get("method")
         header = rec.get("header")
         encoder = rec.get("encoder") or "raw"
+        config = rec.get("config") or getattr(args, "config_hash", "")
+        pair = (rec.get("verification") or {}).get("pair", "")
         key = hashlib.sha1(
-            ("%s|%s|%s|%s|boolean" % (url, method, header, encoder)).encode()
+            ("%s|%s|%s|%s|boolean|%s|%s" % (url, method, header, encoder, config, pair)).encode()
         ).hexdigest()[:16]
         path = os.path.join(args.evidence_dir, "finding_boolean_" + key + ".txt")
         benign = encode_value(BASE_HEADERS[header], encoder)
@@ -683,10 +718,11 @@ def save_boolean_evidence(rec, static_headers, args):
 
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(
-                "url=%s\nmethod=%s\nheader=%s\nencoder=%s\ndbms=%s\nmode=boolean\nverdict=%s\n"
+                "url=%s\nmethod=%s\nheader=%s\nencoder=%s\ndbms=%s\nmode=boolean\nconfig=%s\npair=%s\nverdict=%s\n"
                 "true_payload=%s\nfalse_payload=%s\nverification=%s\n\n"
-                % (url, method, header, encoder, rec.get("dbms"), rec.get("verdict"),
-                   true_p, false_p, json.dumps(rec.get("verification"), ensure_ascii=False))
+                % (url, method, header, encoder, rec.get("dbms"), config, pair,
+                   rec.get("verdict"), true_p, false_p,
+                   json.dumps(rec.get("verification"), ensure_ascii=False))
             )
             fh.write(fmt("BASELINE", b))
             fh.write("\n\n")
@@ -896,6 +932,8 @@ def main():
     if args.cookie:
         static_headers["Cookie"] = args.cookie
 
+    args.config_hash = build_config_hash(args, static_headers)
+
     urls = generate_urls(targets, paths, args.urls_file)
     jobs = [(u, m, h, d, e) for u in urls for m in methods for h in headers
             for d in dbms_list for e in encoders]
@@ -957,7 +995,8 @@ def main():
             if boolean_mode:
                 modes.append(("boolean", "default"))
             base_key = (u, method, header, dbms, encoder)
-            if modes and all(coverage_done(done, base_key, m, c) for m, c in modes):
+            if modes and all(coverage_done(done, base_key, m, c, args.config_hash)
+                             for m, c in modes):
                 continue
             try:
                 recs = scan_combination(u, method, header, dbms, encoder, static_headers, args)

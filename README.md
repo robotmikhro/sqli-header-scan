@@ -383,7 +383,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--max-body N` | 200000 | max response chars stored per body |
 | `--max-jobs N` | 20000 | refuse larger base-request scans unless `--force` (verification extra) |
 | `--force` | off | ignore `--max-jobs` |
-| `--resume` | off | skip combinations already covered (coverage-aware) |
+| `--resume` | off | skip combinations already covered (coverage+config-aware) |
 | `--dry-run` | off | print plan, no requests |
 
 ---
@@ -473,6 +473,10 @@ and handle them according to your engagement rules.
 - POST/PUT/PATCH use a form body by default; for JSON APIs pass `--json-body '{"k":"v"}'`.
 - JSONL/confirmed/leads records are written per combination (immediately);
   a kill no longer loses completed combinations. Use `--resume` for the rest.
+- Resume and evidence include a short `config` hash (auth headers/cookies, body,
+  proxy, redirects, timeout, verification rounds, thresholds, allow flags).
+  Changing any of them forces re-test; changing only
+  `--all-time-templates`/`--all-error-payloads` is handled by coverage.
 - Time-based false/zero controls are checked for delay; status/body checks cover
   true6/true3. A payload-specific tarpit could still produce a false positive;
   the second template and status/body checks reduce it.
