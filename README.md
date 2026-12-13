@@ -196,6 +196,39 @@ body=<response body>
 
 ---
 
+## Comprehensive scan (all techniques)
+
+For **small scopes only**: all techniques, all time templates, all error payloads,
+all DBMS/encoders/headers/methods.
+
+```bash
+HEADERS='User-Agent,X-Forwarded-For,X-Client-IP,X-Real-IP,X-Forwarded-Host,X-Original-URL,Referer,Forwarded'
+python3 scanner.py -f targets.txt \
+  --paths-file paths.txt \
+  --methods 'GET,POST,PUT,OPTIONS,HEAD,PATCH' \
+  --headers "$HEADERS" \
+  --dbms 'mysql,postgres,mssql,oracle' \
+  --encoders 'raw,url,double' \
+  --time-based --error-based --boolean-based \
+  --all-time-templates --all-error-payloads \
+  --verify-rounds 5 --boolean-rounds 3 \
+  --timeout 12 --delay 0.1 --jitter 0.1 --threads 8 \
+  --max-jobs 50000 \
+  --out all.jsonl --vuln confirmed.txt --leads leads.txt \
+  --evidence-dir evidence/all
+```
+
+> Do not put `--headers` on a line by itself: the value must follow on the same
+> line (or after a trailing `\`), otherwise argparse sees a missing argument.
+
+Scale: 1 URL x 1 path = **576 jobs / 9,648 base requests**; multiply by paths and
+targets. Run `--dry-run` first. `--max-jobs 0` disables the guard; `--force` is
+only for a deliberate unlimited run. Add `--capture-all`/`--full-jsonl` only for
+small scopes, and `--json-body`/`--header-file`/`--cookie-file` for body/auth.
+For UNION/OAST/parameter/body SQLi, use sqlmap.
+
+---
+
 ## Payload coverage
 
 | Category | Defined | Default | Full |
