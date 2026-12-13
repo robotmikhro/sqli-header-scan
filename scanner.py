@@ -11,18 +11,19 @@ Hunting-first, evidence-first:
     original tool, while keeping each host sequential for timing stability
   * --proxy http://127.0.0.1:8080: route requests through Burp/ZAP/HTTP proxy
   * time-based verification: baseline / SLEEP6 / false-condition / SLEEP3 /
-    SLEEP0, medians, proportionality; error-based with control + second payload
+    SLEEP0, medians, proportionality; error-based with control + 3/8 payloads;
+    simple boolean-based true/false pairs
   * FULL evidence capture:
       --capture-all  -> raw request+response for EVERY probe (0600 files, 0700 dir)
       --full-jsonl   -> response headers/bodies included in JSONL (opt-in)
       default        -> slim JSONL, raw evidence only for confirmed/error-probable
   * raw evidence includes a Burp-ready raw HTTP request (request line, Host,
     auth headers, body) plus response status/headers/body (--max-body)
-  * --timestamp: append YYYYmmdd-HHMMSS to --out/--vuln filenames
+  * --timestamp: append YYYYmmdd-HHMMSS to --out/--vuln/--leads filenames
   * auth secrets from files (--header-file, --cookie-file) to keep argv clean
-  * --max-jobs guard (default 20000) unless --force; dry-run shows the plan
+  * --max-jobs base-request guard (default 20000) unless --force; dry-run shows the plan
   * DBMS: mysql, postgres, mssql, oracle; encoders: raw, url, double
-  * resume from JSONL; rate delay/jitter; configurable methods/headers/paths
+  * coverage-aware resume from JSONL; rate delay/jitter; configurable methods/headers/paths
 
 Usage:
   python3 header_sqli_power.py -f hosts.txt --paths /,/api,/v1,/v2 --capture-all
@@ -429,7 +430,8 @@ def _same_response(a, b, args):
     if not a or not b:
         return False
     if a.get("status") != b.get("status"):
-        return False
+        if not getattr(args, "allow_status_change", False):
+            return False
     if a.get("hash") == b.get("hash"):
         return True
     if getattr(args, "allow_dynamic_body", False):
@@ -513,6 +515,7 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args):
                 "dbms": dbms, "encoder": encoder, "payload": attack_value,
                 "baseline": record_result(baseline, args),
                 "attack": record_result(attack, args),
+                "coverage": ("all" if args.all_payloads else "first"),
                 "verdict": verdict, "verification": verification,
             })
     if error_mode:
@@ -522,6 +525,7 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args):
             "mode": "error", "url": url, "method": method, "header": header,
             "dbms": dbms, "encoder": encoder, "payload": "error-payload-set",
             "baseline": record_result(baseline, args), "attack": None,
+            "coverage": ("all" if getattr(args, "all_error_payloads", False) else "first3"),
             "verdict": verdict, "verification": verification,
         })
     if boolean_mode:
@@ -532,6 +536,7 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args):
             "mode": "boolean", "url": url, "method": method, "header": header,
             "dbms": dbms, "encoder": encoder, "payload": payload,
             "baseline": record_result(baseline, args), "attack": None,
+            "coverage": "default",
             "verdict": verdict, "verification": verification,
         })
     return records
@@ -565,12 +570,23 @@ def load_done(path):
                 try:
                     r = json.loads(line)
                     done.add((r.get("url"), r.get("method"), r.get("header"),
-                              r.get("dbms"), r.get("encoder"), r.get("mode")))
+                              r.get("dbms"), r.get("encoder"), r.get("mode"),
+                              r.get("coverage", "")))
                 except Exception:
                     pass
     except FileNotFoundError:
         pass
     return done
+
+
+def coverage_done(done, base, mode, desired):
+    covers = {
+        "first": ("first", "all"),
+        "all": ("all",),
+        "first3": ("first3", "all"),
+        "default": ("default",),
+    }
+    return any(base + (mode, cov) in done for cov in covers.get(desired, (desired,)))
 
 
 def save_evidence(rec, static_headers, args):
@@ -581,20 +597,24 @@ def save_evidence(rec, static_headers, args):
             os.chmod(args.evidence_dir, 0o700)
         except OSError:
             pass
-        key = hashlib.sha1(
-            ("%s|%s|%s|%s|%s" % (rec.get("url"), rec.get("method"), rec.get("header"),
-                                 rec.get("dbms"), rec.get("encoder"))).encode()
-        ).hexdigest()[:16]
-        path = os.path.join(args.evidence_dir, "finding_" + key + ".txt")
-        encoder = rec.get("encoder") or "raw"
-        header = rec.get("header")
         url = rec.get("url")
         method = rec.get("method")
+        header = rec.get("header")
+        encoder = rec.get("encoder") or "raw"
+        mode = rec.get("mode") or ""
+        payload = rec.get("payload") or ""
+        if mode == "error":
+            hits = [s.get("payload")
+                    for s in (rec.get("verification") or {}).get("samples", [])
+                    if s.get("hit")]
+            payload = encode_value(hits[0] if hits else ERROR_PAYLOADS[0], encoder)
+        key = hashlib.sha1(
+            ("%s|%s|%s|%s|%s|%s|%s" % (url, method, header, rec.get("dbms"),
+                                        encoder, mode, payload)).encode()
+        ).hexdigest()[:16]
+        path = os.path.join(args.evidence_dir, "finding_" + key + ".txt")
         baseline = probe(url, method, header, encode_value(BASE_HEADERS[header], encoder),
                          static_headers, args, capture=True)
-        payload = rec.get("payload") or ""
-        if rec.get("mode") == "error":
-            payload = encode_value(ERROR_PAYLOADS[0], encoder)
         attack = probe(url, method, header, payload, static_headers, args, capture=True)
 
         def fmt(label, r):
@@ -680,6 +700,59 @@ def save_boolean_evidence(rec, static_headers, args):
         log("[evidence] failed: %s" % exc)
 
 
+def estimate_base_requests(jobs, args):
+    """Guaranteed/base requests per job (verification is extra)."""
+    total = 0
+    for (_u, _m, _h, dbms, _e) in jobs:
+        has_mode = False
+        n = 0
+        if args.time_based:
+            has_mode = True
+            n += len(DBMS_TIME[dbms]) if args.all_payloads else 1
+        if args.error_based and dbms == args.primary_dbms:
+            has_mode = True
+            n += len(ERROR_PAYLOADS) if getattr(args, "all_error_payloads", False) else 3
+            n += 1  # control (worst case)
+        if getattr(args, "boolean_based", False) and dbms == args.primary_dbms:
+            has_mode = True
+            n += max(1, getattr(args, "boolean_rounds", 3)) * 3 * len(BOOLEAN_PAIRS)
+        if has_mode:
+            n += 1  # shared baseline
+            total += n
+    return total
+
+
+def persist_records(recs, args):
+    """Write records immediately (per combination), not at host completion."""
+    if not recs:
+        return
+    with WRITE_LOCK:
+        with open(args.out, "a", encoding="utf-8") as fh:
+            for rec in recs:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        if args.vuln:
+            with open(args.vuln, "a", encoding="utf-8") as fh:
+                for rec in recs:
+                    if rec["verdict"] == "confirmed":
+                        fh.write("%s | %s | %s | %s | %s | %s | %s\n" % (
+                            rec["url"], rec["method"], rec["header"], rec["dbms"],
+                            rec["encoder"], rec["verdict"],
+                            json.dumps(rec.get("verification"))))
+        if args.leads:
+            with open(args.leads, "a", encoding="utf-8") as fh:
+                for rec in recs:
+                    if rec["verdict"] in ("error-probable", "boolean-probable"):
+                        fh.write("%s | %s | %s | %s | %s | %s | %s\n" % (
+                            rec["url"], rec["method"], rec["header"], rec["dbms"],
+                            rec["encoder"], rec["verdict"],
+                            json.dumps(rec.get("verification"))))
+        if args.full_jsonl:
+            try:
+                os.chmod(args.out, 0o600)
+            except OSError:
+                pass
+
+
 def main():
     p = argparse.ArgumentParser(description="Bug-bounty header SQLi scanner (multi-path, multi-DBMS, time+error+boolean, full evidence).")
     p.add_argument("-f", "--file", help="targets file (host or base URL per line)")
@@ -739,7 +812,7 @@ def main():
     p.add_argument("--max-body", type=int, default=200000, help="max response chars stored per evidence body")
     p.add_argument("--randomize", action="store_true", help="shuffle host/job order (original tool behavior)")
     p.add_argument("--seed", type=int, help="random seed for --randomize (reproducible order)")
-    p.add_argument("--timestamp", action="store_true", help="append YYYYmmdd-HHMMSS to --out and --vuln")
+    p.add_argument("--timestamp", action="store_true", help="append YYYYmmdd-HHMMSS to --out, --vuln, and --leads")
     p.add_argument("--max-jobs", type=int, default=20000, help="refuse larger scans unless --force (0=unlimited)")
     p.add_argument("--force", action="store_true")
     p.add_argument("--resume", action="store_true")
@@ -748,6 +821,9 @@ def main():
 
     if not args.file and not args.urls_file:
         p.error("provide -f targets and/or --urls-file")
+
+    if args.timeout <= 0:
+        p.error("--timeout must be > 0")
 
     if args.time_based and args.timeout < 9.0:
         log("[warn] --timeout %.1fs is below SLEEP(6)+margin; using 9.0s to avoid false negatives"
@@ -760,6 +836,8 @@ def main():
         args.vuln = timestamp_path(args.vuln, stamp)
         if args.leads:
             args.leads = timestamp_path(args.leads, stamp)
+        if args.resume:
+            log("[warn] --timestamp with --resume uses a new output name; previous run may not be found")
 
     if args.randomize:
         random.seed(args.seed) if args.seed is not None else random.seed()
@@ -774,10 +852,20 @@ def main():
             paths = [line.strip() for line in fh if line.strip() and not line.startswith("#")]
     else:
         paths = [x.strip() for x in args.paths.split(",") if x.strip()]
+    if targets and not paths and not args.urls_file:
+        p.error("--paths/--paths-file produced no paths")
     methods = [m.strip().upper() for m in args.methods.split(",") if m.strip()]
     headers = [h.strip() for h in args.headers.split(",") if h.strip()]
     dbms_list = [d.strip().lower() for d in args.dbms.split(",") if d.strip()]
     encoders = [e.strip().lower() for e in args.encoders.split(",") if e.strip()]
+    if not methods:
+        p.error("--methods must not be empty")
+    if not headers:
+        p.error("--headers must not be empty")
+    if not dbms_list:
+        p.error("--dbms must not be empty")
+    if not encoders:
+        p.error("--encoders must not be empty")
     for d in dbms_list:
         if d not in DBMS_TIME:
             p.error("unknown dbms: %s" % d)
@@ -811,13 +899,21 @@ def main():
     urls = generate_urls(targets, paths, args.urls_file)
     jobs = [(u, m, h, d, e) for u in urls for m in methods for h in headers
             for d in dbms_list for e in encoders]
-    payload_factor = (max(len(DBMS_TIME[d]) for d in dbms_list) if args.all_payloads else 1)
-    planned = len(jobs) * payload_factor
+    planned = estimate_base_requests(jobs, args)
 
     if args.dry_run:
         for j in jobs:
             print("%s | %s | %s | %s | %s" % j)
-        print("planned jobs: %d (time payload factor=%d)" % (len(jobs), payload_factor))
+        print("planned jobs: %d (base requests=%d)" % (len(jobs), planned))
+        print("modes: time=%s error=%s boolean=%s all_time=%s all_error=%s"
+              % (args.time_based, args.error_based,
+                 getattr(args, "boolean_based", False),
+                 args.all_payloads, getattr(args, "all_error_payloads", False)))
+        if args.time_based:
+            per_candidate = max(1, args.verify_rounds) * 5
+            if getattr(args, "require_second_template", True) and not args.all_payloads:
+                per_candidate *= 2
+            print("verification adds up to %d requests per time candidate" % per_candidate)
         return 0
     if args.max_jobs and planned > args.max_jobs and not args.force:
         p.error("planned requests %d exceed --max-jobs %d; narrow paths/methods/headers or pass --force"
@@ -855,12 +951,13 @@ def main():
                 continue
             modes = []
             if args.time_based:
-                modes.append("time")
+                modes.append(("time", "all" if args.all_payloads else "first"))
             if error_mode:
-                modes.append("error")
+                modes.append(("error", "all" if getattr(args, "all_error_payloads", False) else "first3"))
             if boolean_mode:
-                modes.append("boolean")
-            if modes and all((u, method, header, dbms, encoder, m) in done for m in modes):
+                modes.append(("boolean", "default"))
+            base_key = (u, method, header, dbms, encoder)
+            if modes and all(coverage_done(done, base_key, m, c) for m, c in modes):
                 continue
             try:
                 recs = scan_combination(u, method, header, dbms, encoder, static_headers, args)
@@ -868,6 +965,7 @@ def main():
                 log("[%s] ERROR %s" % (u, exc))
                 continue
             results.extend(recs)
+            persist_records(recs, args)
             for rec in recs:
                 if rec["verdict"] in ("confirmed", "error-probable", "boolean-probable"):
                     log("[!!] %s %s header=%s dbms=%s enc=%s -> %s" % (
@@ -889,26 +987,6 @@ def main():
                 log("[%s] FATAL %s" % (host, exc))
                 continue
             all_results.extend(recs)
-            with WRITE_LOCK:
-                with open(args.out, "a", encoding="utf-8") as fh:
-                    for rec in recs:
-                        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                if args.vuln:
-                    with open(args.vuln, "a", encoding="utf-8") as fh:
-                        for rec in recs:
-                            if rec["verdict"] == "confirmed":
-                                fh.write("%s | %s | %s | %s | %s | %s | %s\n" % (
-                                    rec["url"], rec["method"], rec["header"], rec["dbms"],
-                                    rec["encoder"], rec["verdict"],
-                                    json.dumps(rec.get("verification"))))
-                if args.leads:
-                    with open(args.leads, "a", encoding="utf-8") as fh:
-                        for rec in recs:
-                            if rec["verdict"] in ("error-probable", "boolean-probable"):
-                                fh.write("%s | %s | %s | %s | %s | %s | %s\n" % (
-                                    rec["url"], rec["method"], rec["header"], rec["dbms"],
-                                    rec["encoder"], rec["verdict"],
-                                    json.dumps(rec.get("verification"))))
 
     confirmed = [r for r in all_results if r["verdict"] == "confirmed"]
     errors = [r for r in all_results if r["verdict"] == "error-probable"]

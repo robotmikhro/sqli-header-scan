@@ -243,16 +243,16 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--out FILE` | header_sqli_results.jsonl | JSONL output |
 | `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
 | `--leads FILE` | header_sqli_leads.txt | error-probable / boolean-probable leads |
-| `--allow-status-change` | off | skip baseline/attack status equality for time confirmation |
+| `--allow-status-change` | off | skip baseline/attack status equality for time/boolean comparisons |
 | `--allow-dynamic-body` | off | allow body changes; use length tolerance instead of body hash |
 | `--body-len-tolerance` | 0.1 | allowed body length delta with `--allow-dynamic-body` |
 | `--no-second-template` | off | disable second independent time-template confirmation |
 | `--evidence-dir DIR` | header_sqli_evidence | raw evidence dir (0700/0600) |
 | `--capture-all` | off | raw evidence for every probe |
 | `--max-body N` | 200000 | max response chars stored per body |
-| `--max-jobs N` | 20000 | refuse larger scans unless `--force` |
+| `--max-jobs N` | 20000 | refuse larger base-request scans unless `--force` (verification extra) |
 | `--force` | off | ignore `--max-jobs` |
-| `--resume` | off | skip combinations already in `--out` |
+| `--resume` | off | skip combinations already covered (coverage-aware) |
 | `--dry-run` | off | print plan, no requests |
 
 ---
@@ -340,8 +340,11 @@ and handle them according to your engagement rules.
 - Cloudflare/WAF 403 responses are recorded, but the payload may never reach the backend.
   A 403-dominant run is **not tested**, not `clean`; find the origin IP or bypass the WAF first.
 - POST/PUT/PATCH use a form body by default; for JSON APIs pass `--json-body '{"k":"v"}'`.
-- Findings are persisted when a host finishes all its jobs; killing the process mid-host can
-  lose that host's records. Use `--resume` for long runs.
+- JSONL/confirmed/leads records are written per combination (immediately);
+  a kill no longer loses completed combinations. Use `--resume` for the rest.
+- Time-based false/zero controls are checked for delay; status/body checks cover
+  true6/true3. A payload-specific tarpit could still produce a false positive;
+  the second template and status/body checks reduce it.
 - 429/503 responses are recorded as-is; there is no automatic backoff.
 - Boolean-based mode is a simple true/false heuristic (stable baseline + consistent
   difference + one side matching baseline). Dynamic pages can produce false
@@ -351,7 +354,8 @@ and handle them according to your engagement rules.
   `--all-time-templates` (alias `--all-payloads`) to test each time template independently,
   or `--all-error-payloads` for all 8 error payloads.
 - Timing-based verdicts depend on network stability; run on a stable connection.
-- A `--max-jobs` guard prevents accidental huge scans; pass `--force` if intended.
+- A `--max-jobs` guard prevents accidental huge scans (base requests; candidate
+  verification is extra; `--dry-run` prints both); pass `--force` if intended.
 
 ## License
 
