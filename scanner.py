@@ -395,27 +395,34 @@ def error_hit(result):
 
 
 def verify_error(url, method, header, encoder, static_headers, baseline, args):
-    first_payload = ERROR_PAYLOADS[0]
-    first = probe(url, method, header, encode_value(first_payload, encoder),
-                  static_headers, args, capture=True)
-    first_hit = error_hit(first) and not error_hit(baseline)
-    if not first_hit:
-        return "clean", {"first_hit": False}
-    control = probe(url, method, header, encode_value("nvn", encoder),
-                    static_headers, args, capture=True)
-    if error_hit(control):
-        return "clean", {"first_hit": True, "control_hit": True}
-    hits = 1
-    samples = [{"payload": first_payload, "status": first.get("status"),
-                "elapsed": first.get("elapsed"), "hit": True}]
-    for payload in ERROR_PAYLOADS[1:3]:
+    payloads = (ERROR_PAYLOADS if getattr(args, "all_error_payloads", False)
+                else ERROR_PAYLOADS[:3])
+    hits = 0
+    samples = []
+    control_checked = False
+    control_hit = False
+    for payload in payloads:
         r = probe(url, method, header, encode_value(payload, encoder),
                   static_headers, args, capture=True)
         hit = error_hit(r) and not error_hit(baseline)
-        hits += 1 if hit else 0
         samples.append({"payload": payload, "status": r.get("status"),
                         "elapsed": r.get("elapsed"), "hit": hit})
-    return ("error-probable" if hits >= 2 else "clean"), {"control_hit": False, "samples": samples}
+        if not hit:
+            continue
+        hits += 1
+        if not control_checked:
+            control = probe(url, method, header, encode_value("nvn", encoder),
+                            static_headers, args, capture=True)
+            control_hit = error_hit(control)
+            control_checked = True
+            if control_hit:
+                return "clean", {"control_hit": True, "samples": samples}
+    return ("error-probable" if hits >= 2 else "clean"), {
+        "control_hit": control_hit,
+        "hits": hits,
+        "payloads_tested": len(payloads),
+        "samples": samples,
+    }
 
 
 def _same_response(a, b, args):
@@ -697,7 +704,11 @@ def main():
                    help="simple boolean-based blind payload pairs (report-inspired)")
     p.add_argument("--boolean-rounds", type=int, default=3,
                    help="rounds per boolean payload pair")
-    p.add_argument("--all-payloads", action="store_true", help="test all time payload variants per DBMS")
+    p.add_argument("--all-time-templates", "--all-payloads", dest="all_payloads",
+                   action="store_true",
+                   help="test all time templates per DBMS (alias: --all-payloads)")
+    p.add_argument("--all-error-payloads", action="store_true",
+                   help="test all 8 error payloads (default: first 3, more only after a hit)")
     p.add_argument("--follow-redirects", action="store_true", default=False)
     p.add_argument("--threads", type=int, default=4, help="parallel hosts (each host sequential)")
     p.add_argument("--delay", type=float, default=0.2)

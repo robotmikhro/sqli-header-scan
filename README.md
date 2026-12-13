@@ -21,8 +21,9 @@ systems you are authorized to test.
   false-condition (`if(1=2)`) vs `SLEEP(3)` vs `SLEEP(0)`, medians and
   proportionality. `confirmed` also requires **same status**, **same body hash**,
   and a **second independent template** confirming the same delay.
-- **Error-based detection**: SQL-error regex on response body + headers, with a
-  control payload and a second-payload confirmation.
+- **Error-based detection**: SQL-error regex on response body + headers.
+  Default tests 3 payloads (`'`, `"`, `')`) even if the first misses;
+  `--all-error-payloads` tests all 8. Requires a clean control and >=2 hits.
 - **Simple boolean-based blind**: true/false payload pairs (including the
   `-5127 OR 2687=2687` / `...2688` shape from HackerOne #2597543), repeated
   rounds, stable-baseline comparison. Verdict is `boolean-probable` (lead), not
@@ -113,7 +114,7 @@ Options:
 | `--confirm-delta` | 3.5 | SLEEP6 median must exceed baseline by this |
 | `--confirm-ratio` | 1.2 | SLEEP3 must be >= baseline + this many seconds (absolute, legacy name) |
 | `--negative-tolerance` | 1.5 | SLEEP0 / false-condition tolerance |
-| `--all-payloads` | off | test all time payload variants per DBMS |
+| `--all-time-templates` / `--all-payloads` | off | test all time templates per DBMS |
 | `--allow-status-change` | off | skip status equality (dynamic 200/302/500) |
 | `--allow-dynamic-body` | off | use body-length tolerance instead of hash |
 | `--body-len-tolerance` | 0.1 | allowed length delta with `--allow-dynamic-body` |
@@ -136,9 +137,11 @@ Detects visible SQL errors in the response (body or headers).
 python3 scanner.py -f targets.txt --error-based
 ```
 
-Runs once per combination (primary DBMS), with a control payload. Verdict is
-`error-probable` (not auto-`confirmed`) — review the sample payloads before
-reporting. `error-probable` is written to `--leads`, never `--vuln`.
+Runs once per combination (primary DBMS). Default sends the first 3 payloads
+(`'`, `"`, `')`); `--all-error-payloads` sends all 8. A control payload is sent
+after the first hit; >=2 hits are required. Verdict is `error-probable` (not
+auto-`confirmed`) — review the samples before reporting. It is written to
+`--leads`, never `--vuln`.
 
 ### 2b) Boolean-based (simple)
 
@@ -193,6 +196,21 @@ body=<response body>
 
 ---
 
+## Payload coverage
+
+| Category | Defined | Default | Full |
+|---|---|---|---|
+| Time templates | 9 (mysql 3, postgres 2, mssql 2, oracle 2) | first template per selected DBMS | `--all-time-templates` (alias `--all-payloads`) |
+| Error payloads | 8 | first 3 (`'`, `"`, `')`) | `--all-error-payloads` |
+| Boolean pairs | 5 pairs / 10 strings | `--boolean-based` tests pairs until first match | same |
+| Encoders | 3 (raw/url/double) | `--encoders` selected | same |
+| Injectable headers | 8 default | `--headers` selected | same |
+
+`--all-time-templates` does **not** enable error/boolean or add encoders/DBMS.
+Error-based and boolean-based run only on the primary DBMS.
+
+---
+
 ## Options reference
 
 | Option | Default | Purpose |
@@ -204,6 +222,8 @@ body=<response body>
 | `--methods` | GET,POST,PUT,OPTIONS,HEAD,PATCH | methods |
 | `--headers` | 8 common headers | headers to inject |
 | `--dbms` | mysql | mysql,postgres,mssql,oracle |
+| `--all-time-templates` / `--all-payloads` | off | all time templates per DBMS |
+| `--all-error-payloads` | off | all 8 error payloads (default first 3) |
 | `--header "K: V"` | — | static header (auth/cookie), repeatable |
 | `--header-file` | — | file of static `K: V` headers |
 | `--cookie VALUE` / `--cookie-file` | — | Cookie value (file preferred) |
@@ -328,7 +348,8 @@ and handle them according to your engagement rules.
   negatives/positives; verify manually. It is not a sqlmap replacement.
 - Second-template confirmation is strict; disable it with `--no-second-template`
   when the alternate syntax is unsupported (e.g. Postgres stacked queries), or use
-  `--all-payloads` to test each template independently.
+  `--all-time-templates` (alias `--all-payloads`) to test each time template independently,
+  or `--all-error-payloads` for all 8 error payloads.
 - Timing-based verdicts depend on network stability; run on a stable connection.
 - A `--max-jobs` guard prevents accidental huge scans; pass `--force` if intended.
 
