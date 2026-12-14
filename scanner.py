@@ -21,7 +21,7 @@ Hunting-first, evidence-first:
     auth headers, body) plus response status/headers/body (--max-body)
   * --timestamp: append YYYYmmdd-HHMMSS to --out/--vuln/--leads filenames
   * auth secrets from files (--header-file, --cookie-file) to keep argv clean
-  * --max-jobs base-request guard (default 20000) unless --force; dry-run shows the plan
+  * --max-jobs base-request guard (default 200000) unless --force; dry-run shows the plan
   * DBMS: mysql, postgres, mssql, oracle; encoders: raw, url, double
   * config+coverage-aware resume from JSONL; rate delay/jitter; configurable methods/headers/paths
 
