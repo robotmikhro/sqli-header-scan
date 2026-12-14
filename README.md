@@ -225,9 +225,9 @@ For **small scopes only**: all techniques, all time templates, all error payload
 all DBMS/encoders/headers/methods.
 
 ```bash
+# uses the 10 default paths; add --paths/--paths-file/--urls-file to override
 HEADERS='User-Agent,X-Forwarded-For,X-Client-IP,X-Real-IP,X-Forwarded-Host,X-Original-URL,Referer,Forwarded'
 python3 scanner.py -f targets.txt \
-  --paths-file paths.txt \
   --methods 'GET,POST,PUT,OPTIONS,HEAD,PATCH' \
   --headers "$HEADERS" \
   --dbms 'mysql,postgres,mssql,oracle' \
@@ -246,10 +246,12 @@ python3 scanner.py -f targets.txt \
 
 Scale: 1 URL x 1 path = **576 jobs / 12,024 base requests** (IP headers add
 IP-prefixed variants); the 10 default paths = **5,760 jobs / 120,240 base** per
-target. Multiply by targets; run `--dry-run` first.
-`--max-jobs 0` disables the guard; `--force` is only for a deliberate unlimited
-run. Add `--capture-all`/`--full-jsonl` only for small scopes, and
-`--json-body`/`--header-file`/`--cookie-file` for body/auth.
+target. The command above uses the 10 default paths and the **200,000** default
+guard: 120,240 < 200,000, so it runs **without `--max-jobs`**. For multiple
+targets the base multiplies; split or use `--max-jobs 0`. Run `--dry-run` first.
+`--force` is only for a deliberate unlimited run. Add `--capture-all`/
+`--full-jsonl` only for small scopes, and `--json-body`/`--header-file`/
+`--cookie-file` for body/auth.
 
 ### What a comprehensive run actually covers
 
