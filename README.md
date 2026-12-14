@@ -28,8 +28,9 @@ systems you are authorized to test.
   `error-possible` (lead); >=2 hits is `error-probable`.
 - **Simple boolean-based blind**: true/false payload pairs (including the
   `-5127 OR 2687=2687` / `...2688` shape from HackerOne #2597543), repeated
-  rounds, stable-baseline comparison. Verdict is `boolean-probable` (lead), not
-  auto-confirmed.
+  rounds, stable-baseline comparison. Reflected/dynamic pages are
+  `unverified-reflected`/`unverified-dynamic` (not clean). Verdict is
+  `boolean-probable` (lead), not auto-confirmed.
 - DBMS payload sets: MySQL, PostgreSQL, MSSQL, Oracle.
 - Encoders: `raw`, `url`, `double` (WAF/normalization bypass).
 - Full evidence: `--capture-all` saves a raw request+response for every probe
@@ -137,7 +138,9 @@ verification storm on a one-off network spike. A failed gate is
 - Static/stable baseline: status equality + body-hash equality.
 - Dynamic baseline or reflected header: body-hash is skipped; a second template
   is required (default mode), or >=2 independent templates in
-  `--all-time-templates` mode.
+  `--all-time-templates` mode. If the second template is itself unverified
+  (e.g. 429/network), the record is `unverified-second`, not
+  `candidate-false-positive`.
 - IP headers (`X-Forwarded-For`, `X-Client-IP`, `X-Real-IP`) use IP-prefixed
   payloads first; `--all-time-templates`/`--all-error-payloads` test both
   IP-prefixed and standard variants.
@@ -174,8 +177,11 @@ Sends true/false pairs per configured header and repeats `--boolean-rounds`
 (default 3). By default it stops at the first matching pair; use
 `--all-boolean-pairs` to test all pairs (5 standard; 8 for IP headers). A pair is reported as
 `boolean-probable` only when the baseline is stable, true/false differ
-consistently, and one side matches the baseline. This is a simple heuristic,
-not a sqlmap replacement; verify manually.
+consistently, and one side matches the baseline. Reflected headers return
+`unverified-reflected`; dynamic baselines return `unverified-dynamic`; neither
+is reported as `clean`. With `--boolean-rounds 1` the tool still takes one extra
+baseline sample to test stability. This is a simple heuristic, not a sqlmap
+replacement; verify manually.
 
 ### 3) Combined (recommended)
 
@@ -329,7 +335,9 @@ python3 scanner.py --urls-file json_endpoints.txt \
 - POST/PUT/PATCH use a form body by default; use `--json-body`/`--data` for a
   JSON/raw body. One body per run; different endpoint schemas need separate runs.
 - `--header-file`/`--cookie-file` for authenticated endpoints.
-- `--follow-redirects` if the target redirects (301/302) to the real app.
+- All 3xx responses are `untested`/`redirect` by default (not `clean`, no
+  payload modes); `--follow-redirects` follows them when the canonical app is
+  known and in-scope.
 - `--capture-all` saves every probe (huge); `--full-jsonl` puts bodies into JSONL.
 - `--resume` continues a long run; records are written per combination.
 - `--vuln` = time confirmed only; `--leads` = error-probable/error-possible/boolean leads.
@@ -355,6 +363,8 @@ python3 scanner.py --urls-file json_endpoints.txt \
 - Keep `--max-jobs` finite; `0` disables the guard; `--force` is redundant with 0.
 - Use `--unverified` to separate blocked/not-found/redirect/rate-limited records
   from `clean`; do not aggregate them as tested.
+- On 429/502/503/504 the host is stopped by default (remaining host jobs are
+  skipped); wait and `--resume`, or pass `--no-stop-on-blocked` to continue.
 - Split by host/path; add `--resume`; use `--delay`/`--jitter` and `--proxy`.
 - `--timeout` must exceed SLEEP(6); the tool raises <9s to 9s.
 - Output parent directories are created automatically; `--out`/`--vuln`/`--leads`/`--unverified`
@@ -385,7 +395,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `-f, --file` | — | target hosts/URLs file |
 | `--urls-file` | — | full URLs (crawl/wayback), tested as-is |
 | `--paths` | 10 default paths | comma-separated paths |
-| `--paths-file` | — | file with one path per line (overrides `--paths`) |
+| `--paths-file` | — | file with one path per line (overrides `--paths`; `#` comments ignored, leading `/` normalized) |
 | `--methods` | GET,POST,PUT,OPTIONS,HEAD,PATCH | methods |
 | `--headers` | 8 common headers | headers to inject |
 | `--dbms` | mysql | mysql,postgres,mssql,oracle |
@@ -415,13 +425,14 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--confirm-ratio S` | 1.2 | SLEEP3 must exceed baseline by this many seconds (absolute, legacy name) |
 | `--negative-tolerance S` | 1.5 | SLEEP0/false-condition tolerance |
 | `--follow-redirects` | off | follow redirects |
+| `--no-stop-on-blocked` | off | continue host after 429/502/503/504 (default: stop host, resume later) |
 | `--randomize` | off | shuffle host/job order |
 | `--seed N` | — | seed for `--randomize` |
 | `--timestamp` | off | append `YYYYmmdd-HHMMSS` to out/vuln/leads/unverified names |
 | `--out FILE` | header_sqli_results.jsonl | JSONL output |
 | `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
 | `--leads FILE` | header_sqli_leads.txt | error-probable / error-possible / boolean-probable leads |
-| `--unverified FILE` | header_sqli_unverified.txt | untested/unverified records (blocked/404/redirect/network/probe errors, unverified-body/status/dynamic) |
+| `--unverified FILE` | header_sqli_unverified.txt | untested/unverified records (blocked/404/redirect/network/probe errors, unverified-body/status/dynamic/reflected/second) |
 | `--allow-status-change` | off | skip status equality; 500/status change becomes unverified-status otherwise |
 | `--allow-dynamic-body` | off | use body-length tolerance instead of hash (otherwise dynamic/reflection auto-skips) |
 | `--body-len-tolerance` | 0.1 | allowed body length delta with `--allow-dynamic-body` |
@@ -497,7 +508,8 @@ python3 scanner.py -f targets.txt \
 - `--leads`: **error-probable**, **error-possible**, and **boolean-probable** leads only (manual review; not confirmed).
 - `--unverified`: **untested**/`unverified-*` records (blocked, 404, redirect,
   auth-required, method-not-allowed, rate-limited, unavailable, network error,
-  `unverified-status`, `unverified-body`, `unverified-dynamic`).
+  `unverified-status`, `unverified-body`, `unverified-dynamic`,
+  `unverified-reflected`, `unverified-second`).
 - `--evidence-dir`: raw request/response files (`--capture-all`), plus a
   consolidated `finding_<hash>.txt` per finding.
 - Parent directories for `--out`, `--vuln`, `--leads`, and `--unverified` are
@@ -544,6 +556,13 @@ and handle them according to your engagement rules.
   static true6/true3. Dynamic/reflected pages skip body-hash and need the
   second/cross-template confirmation; status changes (including 500) are
   `unverified-status`, not `clean`/`confirmed` unless overridden.
+- HTTP connections are reused per worker thread via `requests.Session`; cookies
+  are cleared before/after every probe so requests stay stateless.
+- A 429/502/503/504 response stops that host by default (remaining host jobs are
+  skipped); wait and `--resume`, or pass `--no-stop-on-blocked`.
+- Boolean reflected/dynamic pages return `unverified-reflected` /
+  `unverified-dynamic` (not `clean`); a second-template failure that is itself
+  unverified returns `unverified-second`.
 - 429/503 responses are recorded as-is; there is no automatic backoff.
 - Boolean-based mode is a simple true/false heuristic (stable baseline + consistent
   difference + one side matching baseline). Dynamic pages can produce false

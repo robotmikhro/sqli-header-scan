@@ -157,6 +157,16 @@ PRINT_LOCK = threading.Lock()
 WRITE_LOCK = threading.Lock()
 REFLECT_CACHE = {}
 REFLECT_LOCK = threading.Lock()
+_SESSION_LOCAL = threading.local()
+
+
+def get_session():
+    """One requests.Session per worker thread (connection reuse, stateless cookies)."""
+    session = getattr(_SESSION_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        _SESSION_LOCAL.session = session
+    return session
 
 
 def log(msg):
@@ -208,7 +218,7 @@ def classify_result(result, args):
         return "rate-limited"
     if status in UNAVAILABLE_STATUSES:
         return "unavailable"
-    if status in REDIRECT_STATUSES and not getattr(args, "follow_redirects", False):
+    if status is not None and 300 <= status < 400 and not getattr(args, "follow_redirects", False):
         return "redirect"
     if status in NOT_FOUND_STATUSES:
         return "not-found"
@@ -334,9 +344,11 @@ def probe(url, method, header, value, static_headers, args, capture=False):
         else:
             data = {"test": "test"}
     need_capture = capture or args.capture_all or args.full_jsonl
+    session = get_session()
+    session.cookies.clear()
     started = time.monotonic()
     try:
-        resp = requests.request(
+        resp = session.request(
             method,
             url,
             headers=headers,
@@ -375,6 +387,10 @@ def probe(url, method, header, value, static_headers, args, capture=False):
         write_raw(args, method, url, headers, data, result)
         return result
     finally:
+        try:
+            session.cookies.clear()
+        except Exception:
+            pass
         if args.delay > 0:
             time.sleep(args.delay + random.uniform(0, max(0.0, args.jitter)))
 
@@ -594,6 +610,10 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
             meta["second_verification"] = m2
             if v2 != "confirmed":
                 meta["second_verdict"] = v2
+                meta["second_state"] = (m2 or {}).get("state", "ok")
+                if v2.startswith("unverified"):
+                    meta["state"] = meta["second_state"]
+                    return "unverified-second", meta
                 if body_check.startswith("skipped"):
                     return "unverified-dynamic", meta
                 return "candidate-false-positive", meta
@@ -761,9 +781,20 @@ def verify_boolean(url, method, header, encoder, static_headers, args, pairs=Non
         return [{"status": x.get("status"), "hash": x.get("hash"), "len": x.get("len")}
                 for x in items]
 
+    if not getattr(args, "allow_dynamic_body", False):
+        if detect_reflection(url, method, header, encoder, static_headers, args):
+            return "unverified-reflected", {
+                "state": "ok",
+                "reflected": True,
+                "rounds": rounds,
+                "pairs_tested": 0,
+                "pairs_blocked": 0,
+                "states": [],
+            }
     matches = []
     pairs_tested = 0
     pairs_blocked = 0
+    dynamic_pairs = 0
     blocked_states = []
     for true_p, false_p, tag in pairs:
         bases, trues, falses = [], [], []
@@ -783,11 +814,20 @@ def verify_boolean(url, method, header, encoder, static_headers, args, pairs=Non
             bases.append(b)
             trues.append(t)
             falses.append(f)
+        if ok and rounds == 1:
+            b = probe(url, method, header, benign, static_headers, args)
+            st = classify_result(b, args)
+            if not b.get("ok") or st != "ok":
+                blocked_states.append(st)
+                ok = False
+            else:
+                bases.append(b)
         if not ok:
             pairs_blocked += 1
             continue
         pairs_tested += 1
         if not all(_same_response(bases[0], x, args) for x in bases[1:]):
+            dynamic_pairs += 1
             continue
         if any(_same_response(t, f, args) for t, f in zip(trues, falses)):
             continue
@@ -820,6 +860,7 @@ def verify_boolean(url, method, header, encoder, static_headers, args, pairs=Non
         "rounds": rounds,
         "pairs_tested": pairs_tested,
         "pairs_blocked": pairs_blocked,
+        "dynamic_pairs": dynamic_pairs,
         "states": sorted(set(blocked_states)),
     }
     if pairs_tested == 0:
@@ -828,6 +869,9 @@ def verify_boolean(url, method, header, encoder, static_headers, args, pairs=Non
     if pairs_blocked:
         base["state"] = blocked_states[0]
         return "untested", base
+    if dynamic_pairs:
+        base["state"] = "ok"
+        return "unverified-dynamic", base
     base["state"] = "ok"
     return "clean", base
 
@@ -1251,7 +1295,7 @@ def main():
                    action="store_true",
                    help="test all time templates per DBMS (alias: --all-payloads)")
     p.add_argument("--all-error-payloads", action="store_true",
-                   help="test all 8 error payloads (default: first 3, more only after a hit)")
+                   help="test all error payloads (standard + IP-prefixed for IP headers)")
     p.add_argument("--follow-redirects", action="store_true", default=False)
     p.add_argument("--threads", type=int, default=4, help="parallel hosts (each host sequential)")
     p.add_argument("--delay", type=float, default=0.2)
@@ -1276,6 +1320,9 @@ def main():
     p.add_argument("--no-second-template", dest="require_second_template", action="store_false",
                    help="disable second independent time-template confirmation")
     p.set_defaults(require_second_template=True)
+    p.add_argument("--no-stop-on-blocked", dest="stop_on_blocked", action="store_false",
+                   help="continue host after 429/502/503/504 (default: stop host, resume later)")
+    p.set_defaults(stop_on_blocked=True)
     p.add_argument("--out", default="header_sqli_results.jsonl")
     p.add_argument("--vuln", default="header_sqli_confirmed.txt")
     p.add_argument("--leads", default="header_sqli_leads.txt",
@@ -1288,7 +1335,8 @@ def main():
     p.add_argument("--max-body", type=int, default=200000, help="max response chars stored per evidence body")
     p.add_argument("--randomize", action="store_true", help="shuffle host/job order (original tool behavior)")
     p.add_argument("--seed", type=int, help="random seed for --randomize (reproducible order)")
-    p.add_argument("--timestamp", action="store_true", help="append YYYYmmdd-HHMMSS to --out, --vuln, and --leads")
+    p.add_argument("--timestamp", action="store_true",
+                   help="append YYYYmmdd-HHMMSS to --out, --vuln, --leads, and --unverified")
     p.add_argument("--max-jobs", type=int, default=200000, help="refuse larger scans unless --force (0=unlimited)")
     p.add_argument("--force", action="store_true")
     p.add_argument("--resume", action="store_true")
@@ -1329,9 +1377,11 @@ def main():
                                    if line.strip() and not line.lstrip().startswith("#")) if t]
     if args.paths_file:
         with open(args.paths_file, "r", encoding="utf-8") as fh:
-            paths = [line.strip() for line in fh if line.strip() and not line.startswith("#")]
+            raw_paths = [line.strip() for line in fh
+                         if line.strip() and not line.lstrip().startswith("#")]
     else:
-        paths = [x.strip() for x in args.paths.split(",") if x.strip()]
+        raw_paths = [x.strip() for x in args.paths.split(",") if x.strip()]
+    paths = [p if p.startswith("/") else "/" + p for p in raw_paths]
     if targets and not paths and not args.urls_file:
         p.error("--paths/--paths-file produced no paths")
     methods = [m.strip().upper() for m in args.methods.split(",") if m.strip()]
@@ -1472,6 +1522,15 @@ def main():
                         save_boolean_evidence(rec, static_headers, args)
                     else:
                         save_evidence(rec, static_headers, args)
+            if getattr(args, "stop_on_blocked", True):
+                stop_rec = next((r for r in recs
+                                 if r.get("state") in ("rate-limited", "unavailable")), None)
+                if stop_rec:
+                    log("[stop] %s %s -> %s; remaining host jobs skipped "
+                        "(resume later or --no-stop-on-blocked)"
+                        % (stop_rec.get("url"), stop_rec.get("mode"),
+                           stop_rec.get("state")))
+                    break
         return results
 
     all_results = []
