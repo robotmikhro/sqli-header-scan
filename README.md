@@ -20,7 +20,7 @@ systems you are authorized to test.
 - **Time-based detection** with strict verification: baseline vs `SLEEP(6)` vs
   false-condition (`if(1=2)`) vs `SLEEP(3)` vs `SLEEP(0)`, medians and
   proportionality. `confirmed` requires status/body equality for static pages;
-  dynamic/reflected pages skip body-hash and require a second template (default)
+  body-reflected/dynamic pages skip body-hash and require a second template (default)
   or >=2 independent templates (`--all-time-templates`).
 - **Error-based detection**: SQL-error regex on response body + headers.
   Default tests 3 payloads (`'`, `"`, `')`) even if the first misses;
@@ -28,7 +28,7 @@ systems you are authorized to test.
   `error-possible` (lead); >=2 hits is `error-probable`.
 - **Simple boolean-based blind**: true/false payload pairs (including the
   `-5127 OR 2687=2687` / `...2688` shape from HackerOne #2597543), repeated
-  rounds, stable-baseline comparison. Reflected/dynamic pages are
+  rounds, stable-baseline comparison. Body-reflected/dynamic pages are
   `unverified-reflected`/`unverified-dynamic` (not clean). Verdict is
   `boolean-probable` (lead), not auto-confirmed.
 - DBMS payload sets: MySQL, PostgreSQL, MSSQL, Oracle.
@@ -136,7 +136,7 @@ verification storm on a one-off network spike. A failed gate is
 
 `confirmed` requires delay proportionality plus status/body checks:
 - Static/stable baseline: status equality + body-hash equality.
-- Dynamic baseline or reflected header: body-hash is skipped; a second template
+- Dynamic baseline or body reflection: body-hash is skipped; a second template
   is required (default mode), or >=2 independent templates in
   `--all-time-templates` mode. If the second template is itself unverified
   (e.g. 429/network), the record is `unverified-second`, not
@@ -177,7 +177,7 @@ Sends true/false pairs per configured header and repeats `--boolean-rounds`
 (default 3). By default it stops at the first matching pair; use
 `--all-boolean-pairs` to test all pairs (5 standard; 8 for IP headers). A pair is reported as
 `boolean-probable` only when the baseline is stable, true/false differ
-consistently, and one side matches the baseline. Reflected headers return
+consistently, and one side matches the baseline. Body reflection returns
 `unverified-reflected`; dynamic baselines return `unverified-dynamic`; neither
 is reported as `clean`. With `--boolean-rounds 1` the tool still takes one extra
 baseline sample to test stability. This is a simple heuristic, not a sqlmap
@@ -270,9 +270,9 @@ Current-default behavior in a comprehensive run:
   pages can confirm on one template, while dynamic/reflected pages need >=2
   confirmed templates or become `unverified-dynamic`. `unverified-second`
   belongs to the non-all-time default path.
-- **Boolean** reflected headers return `unverified-reflected` before pair
+- **Boolean** body reflection returns `unverified-reflected` before pair
   testing; dynamic baselines return `unverified-dynamic`; `--all-boolean-pairs`
-  tests all pairs only on stable, non-reflected pages.
+  tests all pairs only on stable, non-body-reflected pages.
 - **Error-based** single hit + clean control is `error-possible` (lead); >=2 is
   `error-probable`; IP headers test IP-prefixed + standard variants under
   `--all-error-payloads`.
@@ -286,9 +286,9 @@ Current-default behavior in a comprehensive run:
 
 | Technique | DBMS | Notes |
 |---|---|---|
-| Time-based | **all selected** | DBMS-specific; 9 standard + 9 IP-prefixed for IP headers; dynamic/reflected uses cross-template >=2 in all-time mode |
+| Time-based | **all selected** | DBMS-specific; 9 standard + 9 IP-prefixed for IP headers; dynamic/body-reflected uses cross-template >=2 in all-time mode |
 | Error-based | **primary only** | DBMS-agnostic; 8 standard + 8 IP-prefixed for IP headers; control; 1 hit = error-possible, >=2 = error-probable |
-| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs + 3 IP quote-pairs for IP headers; default stops at first match; `--all-boolean-pairs` tests all on stable/non-reflected pages; reflected -> `unverified-reflected`, dynamic -> `unverified-dynamic` |
+| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs + 3 IP quote-pairs for IP headers; default stops at first match; `--all-boolean-pairs` tests all on stable/non-body-reflected pages; body-reflected -> `unverified-reflected`, dynamic -> `unverified-dynamic` |
 | Encoders | all selected | raw/url/double; each multiplies the job matrix |
 | Headers | 8 | one at a time; Host/Cookie/Authorization are not payload-injected |
 | Methods | 6 | HEAD/OPTIONS have no body; error/boolean are weak there |
@@ -576,23 +576,26 @@ and handle them according to your engagement rules.
   `--all-time-templates`/`--all-error-payloads`/`--all-boolean-pairs` is handled
   by coverage.
 - Time-based false/zero controls are checked for delay; status/body checks cover
-  static true6/true3. Dynamic/reflected pages skip body-hash and need the
+  static true6/true3. Dynamic/body-reflected pages skip body-hash and need the
   second/cross-template confirmation; status changes (including 500) are
   `unverified-status`, not `clean`/`confirmed` unless overridden.
 - HTTP connections are reused per worker thread via `requests.Session`; cookies
   are cleared before/after every probe so requests stay stateless.
 - A 429/502/503/504 response stops that host by default (remaining host jobs are
   skipped); wait and `--resume`, or pass `--no-stop-on-blocked`.
-- Boolean reflected/dynamic pages return `unverified-reflected` /
+- Boolean body-reflected/dynamic pages return `unverified-reflected` /
   `unverified-dynamic` (not `clean`); a second-template failure that is itself
   unverified returns `unverified-second`.
+- Header-only echo (e.g. CDN `x-amzn-remapped-x-forwarded-for`) is **not**
+  treated as reflection for body-hash/boolean; only marker in the response body
+  triggers `unverified-reflected`.
 - 429/503 responses are recorded as-is; there is no automatic backoff.
 - Boolean-based mode is a simple true/false heuristic (stable baseline + consistent
   difference + one side matching baseline). Dynamic pages can produce false
   negatives/positives; verify manually. It is not a sqlmap replacement.
 - Second-template confirmation is mode-aware: default uses one alternate
   template; `--all-time-templates` uses the already-tested templates and requires
-  >=2 confirming templates when body-hash is skipped (dynamic/reflected). Use
+  >=2 confirming templates when body-hash is skipped (dynamic/body-reflected). Use
   `--no-second-template` only when the target/DBMS supports a single syntax; a
   dynamic single-template result is then confirmed by your explicit choice.
 - Timing-based verdicts depend on network stability; run on a stable connection.

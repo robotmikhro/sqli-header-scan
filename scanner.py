@@ -401,7 +401,12 @@ def median(values):
 
 
 def detect_reflection(url, method, header, encoder, static_headers, args):
-    """Return True if the response reflects the injected header value."""
+    """Return True if the response BODY reflects the injected header value.
+
+    body_hash() only compares response bodies. A header-only echo (for example
+    CDN/API-gateway headers such as x-amzn-remapped-x-forwarded-for) must not
+    disable body-hash/boolean checks.
+    """
     if getattr(args, "allow_dynamic_body", False):
         return False
     key = (url, method, header, encoder, getattr(args, "config_hash", ""))
@@ -414,8 +419,7 @@ def detect_reflection(url, method, header, encoder, static_headers, args):
     if not r.get("ok") or classify_result(r, args) != "ok":
         return False
     text = r.get("text") or ""
-    headers = " ".join(f"{k}: {v}" for k, v in (r.get("headers") or {}).items())
-    reflected = marker in text or marker in headers
+    reflected = marker in text
     with REFLECT_LOCK:
         REFLECT_CACHE[key] = reflected
     return reflected
