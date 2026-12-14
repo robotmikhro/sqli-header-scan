@@ -1289,7 +1289,7 @@ def main():
     p.add_argument("--randomize", action="store_true", help="shuffle host/job order (original tool behavior)")
     p.add_argument("--seed", type=int, help="random seed for --randomize (reproducible order)")
     p.add_argument("--timestamp", action="store_true", help="append YYYYmmdd-HHMMSS to --out, --vuln, and --leads")
-    p.add_argument("--max-jobs", type=int, default=20000, help="refuse larger scans unless --force (0=unlimited)")
+    p.add_argument("--max-jobs", type=int, default=200000, help="refuse larger scans unless --force (0=unlimited)")
     p.add_argument("--force", action="store_true")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--dry-run", action="store_true")

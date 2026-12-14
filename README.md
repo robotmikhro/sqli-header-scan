@@ -236,7 +236,6 @@ python3 scanner.py -f targets.txt \
   --all-time-templates --all-error-payloads --all-boolean-pairs \
   --verify-rounds 5 --boolean-rounds 3 \
   --timeout 12 --delay 0.1 --jitter 0.1 --threads 8 \
-  --max-jobs 50000 \
   --out all.jsonl --vuln confirmed.txt --leads leads.txt \
   --unverified unverified.txt \
   --evidence-dir evidence/all
@@ -428,7 +427,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--evidence-dir DIR` | header_sqli_evidence | raw evidence dir (0700/0600) |
 | `--capture-all` | off | raw evidence for every probe |
 | `--max-body N` | 200000 | max response chars stored per body |
-| `--max-jobs N` | 20000 | refuse larger base-request scans unless `--force` (verification/gate extra) |
+| `--max-jobs N` | 200000 | refuse larger base-request scans unless `--force` (verification/gate extra) |
 | `--force` | off | ignore `--max-jobs` |
 | `--resume` | off | skip covered tested combinations; retry untested/unverified (per mode) |
 | `--dry-run` | off | print plan, no requests |
