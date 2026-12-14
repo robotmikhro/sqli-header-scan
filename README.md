@@ -19,8 +19,9 @@ systems you are authorized to test.
   common API path list, or any full URL list from a crawler/wayback.
 - **Time-based detection** with strict verification: baseline vs `SLEEP(6)` vs
   false-condition (`if(1=2)`) vs `SLEEP(3)` vs `SLEEP(0)`, medians and
-  proportionality. `confirmed` also requires **same status**, **same body hash**,
-  and a **second independent template** confirming the same delay.
+  proportionality. `confirmed` requires status/body equality for static pages;
+  dynamic/reflected pages skip body-hash and require a second template (default)
+  or >=2 independent templates (`--all-time-templates`).
 - **Error-based detection**: SQL-error regex on response body + headers.
   Default tests 3 payloads (`'`, `"`, `')`) even if the first misses;
   `--all-error-payloads` tests all 8. Requires a clean control and >=2 hits.
@@ -115,19 +116,25 @@ Options:
 | `--confirm-ratio` | 1.2 | SLEEP3 must be >= baseline + this many seconds (absolute, legacy name) |
 | `--negative-tolerance` | 1.5 | SLEEP0 / false-condition tolerance |
 | `--all-time-templates` / `--all-payloads` | off | test all time templates per DBMS |
-| `--allow-status-change` | off | skip status equality (dynamic 200/302/500) |
+| `--allow-status-change` | off | skip status equality (500/200 etc.); otherwise unverified-status |
 | `--allow-dynamic-body` | off | use body-length tolerance instead of hash |
 | `--body-len-tolerance` | 0.1 | allowed length delta with `--allow-dynamic-body` |
-| `--no-second-template` | off | disable second independent template |
+| `--no-second-template` | off | disable second/cross-template confirmation |
 
 > If `--timeout` is below 9s while time-based testing is enabled, the tool raises it to 9s.
 > A `SLEEP(6)` attack must be allowed to finish; a 5–6s timeout turns a real
 > vulnerability into a false negative.
 
-`confirmed` also requires baseline/attack **status equality**, **body-hash equality**, and a
-**second independent template** that confirms the same delay. Use `--allow-status-change`,
-`--allow-dynamic-body`, or `--no-second-template` only when the target legitimately changes
-status/body between requests or when the second template is unsupported.
+`confirmed` requires delay proportionality plus status/body checks:
+- Static/stable baseline: status equality + body-hash equality.
+- Dynamic baseline or reflected header: body-hash is skipped; a second template
+  is required (default mode), or >=2 independent templates in
+  `--all-time-templates` mode.
+- Status change (including 500) and body mismatch are `unverified-status` /
+  `unverified-body`, not `clean` or `confirmed`. `--allow-status-change` /
+  `--allow-dynamic-body` are explicit overrides. `500` is not treated as
+  untested: error-based detection still runs, and time-based gives an
+  `unverified-status` lead.
 
 ### 2) Error-based
 
@@ -233,7 +240,7 @@ small scopes, and `--json-body`/`--header-file`/`--cookie-file` for body/auth.
 
 | Technique | DBMS | Notes |
 |---|---|---|
-| Time-based | **all selected** | DBMS-specific; 9 templates across 4 DBMS; `--all-time-templates` |
+| Time-based | **all selected** | DBMS-specific; 9 templates; dynamic/reflected body uses cross-template >=2 in all-time mode |
 | Error-based | **primary only** | payloads are DBMS-agnostic; 8 with `--all-error-payloads`; control + >=2 hits |
 | Boolean-based | **primary only** | DBMS-agnostic; 5 pairs; default stops at first match; `--all-boolean-pairs` tests all |
 | Encoders | all selected | raw/url/double; each multiplies the job matrix |
@@ -392,11 +399,11 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--out FILE` | header_sqli_results.jsonl | JSONL output |
 | `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
 | `--leads FILE` | header_sqli_leads.txt | error-probable / boolean-probable leads |
-| `--unverified FILE` | header_sqli_unverified.txt | untested/unverified records (blocked/404/redirect/network/probe errors) |
-| `--allow-status-change` | off | skip baseline/attack status equality for time/boolean comparisons |
-| `--allow-dynamic-body` | off | allow body changes; use length tolerance instead of body hash |
+| `--unverified FILE` | header_sqli_unverified.txt | untested/unverified records (blocked/404/redirect/network/probe errors, unverified-body/status/dynamic) |
+| `--allow-status-change` | off | skip status equality; 500/status change becomes unverified-status otherwise |
+| `--allow-dynamic-body` | off | use body-length tolerance instead of hash (otherwise dynamic/reflection auto-skips) |
 | `--body-len-tolerance` | 0.1 | allowed body length delta with `--allow-dynamic-body` |
-| `--no-second-template` | off | disable second independent time-template confirmation |
+| `--no-second-template` | off | disable second/cross-template confirmation |
 | `--evidence-dir DIR` | header_sqli_evidence | raw evidence dir (0700/0600) |
 | `--capture-all` | off | raw evidence for every probe |
 | `--max-body N` | 200000 | max response chars stored per body |
@@ -467,7 +474,8 @@ python3 scanner.py -f targets.txt \
 - `--vuln`: **confirmed** findings only.
 - `--leads`: **error-probable** and **boolean-probable** leads only (manual review; not confirmed).
 - `--unverified`: **untested**/`unverified-*` records (blocked, 404, redirect,
-  auth-required, method-not-allowed, rate-limited, unavailable, network error).
+  auth-required, method-not-allowed, rate-limited, unavailable, network error,
+  `unverified-status`, `unverified-body`, `unverified-dynamic`).
 - `--evidence-dir`: raw request/response files (`--capture-all`), plus a
   consolidated `finding_<hash>.txt` per finding.
 - Parent directories for `--out`, `--vuln`, `--leads`, and `--unverified` are
@@ -510,16 +518,18 @@ and handle them according to your engagement rules.
   `--all-time-templates`/`--all-error-payloads`/`--all-boolean-pairs` is handled
   by coverage.
 - Time-based false/zero controls are checked for delay; status/body checks cover
-  true6/true3. A payload-specific tarpit could still produce a false positive;
-  the second template and status/body checks reduce it.
+  static true6/true3. Dynamic/reflected pages skip body-hash and need the
+  second/cross-template confirmation; status changes (including 500) are
+  `unverified-status`, not `clean`/`confirmed` unless overridden.
 - 429/503 responses are recorded as-is; there is no automatic backoff.
 - Boolean-based mode is a simple true/false heuristic (stable baseline + consistent
   difference + one side matching baseline). Dynamic pages can produce false
   negatives/positives; verify manually. It is not a sqlmap replacement.
-- Second-template confirmation is strict; disable it with `--no-second-template`
-  when the alternate syntax is unsupported (e.g. Postgres stacked queries), or use
-  `--all-time-templates` (alias `--all-payloads`) to test each time template independently,
-  or `--all-error-payloads` for all 8 error payloads.
+- Second-template confirmation is mode-aware: default uses one alternate
+  template; `--all-time-templates` uses the already-tested templates and requires
+  >=2 confirming templates when body-hash is skipped (dynamic/reflected). Use
+  `--no-second-template` only when the target/DBMS supports a single syntax; a
+  dynamic single-template result is then confirmed by your explicit choice.
 - Timing-based verdicts depend on network stability; run on a stable connection.
 - A `--max-jobs` guard prevents accidental huge scans (base requests; candidate
   verification is extra; `--dry-run` prints both); pass `--force` if intended.

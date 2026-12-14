@@ -43,6 +43,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
@@ -122,6 +123,8 @@ SQL_ERROR_RE = re.compile(
 
 PRINT_LOCK = threading.Lock()
 WRITE_LOCK = threading.Lock()
+REFLECT_CACHE = {}
+REFLECT_LOCK = threading.Lock()
 
 
 def log(msg):
@@ -347,6 +350,27 @@ def median(values):
     return round(statistics.median(vals), 4) if vals else None
 
 
+def detect_reflection(url, method, header, encoder, static_headers, args):
+    """Return True if the response reflects the injected header value."""
+    if getattr(args, "allow_dynamic_body", False):
+        return False
+    key = (url, method, header, encoder, getattr(args, "config_hash", ""))
+    with REFLECT_LOCK:
+        if key in REFLECT_CACHE:
+            return REFLECT_CACHE[key]
+    marker = "omp-refl-" + uuid.uuid4().hex[:8]
+    r = probe(url, method, header, encode_value(marker, encoder),
+              static_headers, args, capture=True)
+    if not r.get("ok") or classify_result(r, args) != "ok":
+        return False
+    text = r.get("text") or ""
+    headers = " ".join(f"{k}: {v}" for k, v in (r.get("headers") or {}).items())
+    reflected = marker in text or marker in headers
+    with REFLECT_LOCK:
+        REFLECT_CACHE[key] = reflected
+    return reflected
+
+
 def time_candidate(baseline, attack, args):
     if not baseline.get("ok") or not attack.get("ok"):
         return False
@@ -386,6 +410,24 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
                 series[name].append(None)
                 meta_series[name].append(None)
                 probe_states.append(st)
+    # Baseline stability needs >=3 samples even when verify-rounds is low.
+    valid_baselines = len([x for x in meta_series["baseline"] if x])
+    for _ in range(max(0, 3 - valid_baselines)):
+        benign = encode_value(BASE_HEADERS[header], encoder)
+        r = probe(url, method, header, benign, static_headers, args)
+        st = classify_result(r, args)
+        if r.get("ok") and st == "ok":
+            series["baseline"].append(r["elapsed"])
+            meta_series["baseline"].append({
+                "elapsed": r.get("elapsed"),
+                "status": r.get("status"),
+                "hash": r.get("hash"),
+                "len": r.get("len"),
+            })
+        else:
+            series["baseline"].append(None)
+            meta_series["baseline"].append(None)
+            probe_states.append(st)
     m = {k: median(v) for k, v in series.items()}
     if any(m[k] is None for k in m):
         return "unverified-error", {
@@ -408,29 +450,45 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
     if require_status:
         status_ok = (bool(base_items) and len(baseline_statuses) == 1
                      and true_statuses == baseline_statuses)
-    body_ok = True
+
+    baseline_dynamic = len(baseline_hashes) > 1
+    reflected = False
+    if not allow_dynamic_body and not baseline_dynamic:
+        reflected = detect_reflection(url, method, header, encoder,
+                                      static_headers, args)
+
     if allow_dynamic_body:
+        body_check = "length"
         med_len = statistics.median(baseline_lens) if baseline_lens else 0
         tolerance = max(1.0, abs(getattr(args, "body_len_tolerance", 0.1)) * max(1, med_len))
         body_ok = bool(true_items) and all(
             abs(x["len"] - med_len) <= tolerance for x in true_items)
+    elif baseline_dynamic:
+        body_check = "skipped-dynamic"
+        body_ok = True
+    elif reflected:
+        body_check = "skipped-reflected"
+        body_ok = True
     else:
+        body_check = "hash"
         body_ok = (bool(base_items) and len(baseline_hashes) == 1
                    and true_hashes <= baseline_hashes)
 
-    confirmed = (
+    delay_ok = (
         m["true6"] >= m["baseline"] + args.confirm_delta
         and m["true3"] >= m["baseline"] + args.confirm_ratio
         and m["false6"] <= m["baseline"] + args.negative_tolerance
         and m["zero"] <= m["baseline"] + args.negative_tolerance
         and m["true6"] > m["true3"]
-        and status_ok
-        and body_ok
     )
     meta = {
         "medians": m,
+        "delay_ok": delay_ok,
         "status_ok": status_ok,
         "body_ok": body_ok,
+        "body_check": body_check,
+        "baseline_dynamic": baseline_dynamic,
+        "reflected": reflected,
         "baseline_statuses": sorted(baseline_statuses),
         "true_statuses": sorted(true_statuses),
         "baseline_hashes": sorted(baseline_hashes),
@@ -438,7 +496,14 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
         "baseline_lens": baseline_lens,
     }
 
-    if (confirmed and getattr(args, "require_second_template", True)
+    if not delay_ok:
+        return "candidate-false-positive", meta
+    if not status_ok:
+        return "unverified-status", meta
+    if not body_ok:
+        return "unverified-body", meta
+
+    if (getattr(args, "require_second_template", True)
             and not _second and not args.all_payloads):
         alternates = [t for t in DBMS_TIME[dbms] if t != template]
         if alternates:
@@ -448,10 +513,12 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
             meta["second_template"] = alt
             meta["second_verification"] = m2
             if v2 != "confirmed":
-                confirmed = False
                 meta["second_verdict"] = v2
+                if body_check.startswith("skipped"):
+                    return "unverified-dynamic", meta
+                return "candidate-false-positive", meta
 
-    return ("confirmed" if confirmed else "candidate-false-positive"), meta
+    return "confirmed", meta
 
 
 def error_hit(result):
@@ -722,6 +789,16 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args, r
                 "state": state, "reason": reason,
                 "verdict": verdict, "verification": verification,
             })
+    if args.all_payloads and getattr(args, "require_second_template", True):
+        time_confirmed = [r for r in records
+                          if r.get("mode") == "time" and r.get("verdict") == "confirmed"]
+        if len(time_confirmed) < 2:
+            for r in time_confirmed:
+                body_check = (r.get("verification") or {}).get("body_check", "")
+                if body_check.startswith("skipped"):
+                    r["verdict"] = "unverified-dynamic"
+                    r["reason"] = "single-template-dynamic"
+                    r["verification"]["cross_template"] = len(time_confirmed)
     if error_mode:
         verdict, verification = verify_error(url, method, header, encoder,
                                              static_headers, baseline, args)
