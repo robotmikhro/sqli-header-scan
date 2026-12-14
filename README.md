@@ -24,7 +24,8 @@ systems you are authorized to test.
   or >=2 independent templates (`--all-time-templates`).
 - **Error-based detection**: SQL-error regex on response body + headers.
   Default tests 3 payloads (`'`, `"`, `')`) even if the first misses;
-  `--all-error-payloads` tests all 8. Requires a clean control and >=2 hits.
+  `--all-error-payloads` tests all standard payloads (plus IP-prefixed variants for IP headers). One hit with a clean control is
+  `error-possible` (lead); >=2 hits is `error-probable`.
 - **Simple boolean-based blind**: true/false payload pairs (including the
   `-5127 OR 2687=2687` / `...2688` shape from HackerOne #2597543), repeated
   rounds, stable-baseline comparison. Verdict is `boolean-probable` (lead), not
@@ -110,12 +111,14 @@ Options:
 |---|---|---|
 | `--time-based` / `--no-time` | on | enable/disable time-based |
 | `--verify-rounds` | 5 | verification rounds per candidate |
+| `--candidate-samples` | 2 | extra attack samples before full verification (gate) |
+| `--candidate-baseline-samples` | 1 | extra baseline samples before full verification (gate) |
 | `--candidate-delta` | 3.5 | attack must exceed baseline by this many seconds |
 | `--candidate-min` | 4.5 | minimum attack elapsed seconds |
 | `--confirm-delta` | 3.5 | SLEEP6 median must exceed baseline by this |
 | `--confirm-ratio` | 1.2 | SLEEP3 must be >= baseline + this many seconds (absolute, legacy name) |
 | `--negative-tolerance` | 1.5 | SLEEP0 / false-condition tolerance |
-| `--all-time-templates` / `--all-payloads` | off | test all time templates per DBMS |
+| `--all-time-templates` / `--all-payloads` | off | all time templates per DBMS (standard + IP-prefixed for IP headers) |
 | `--allow-status-change` | off | skip status equality (500/200 etc.); otherwise unverified-status |
 | `--allow-dynamic-body` | off | use body-length tolerance instead of hash |
 | `--body-len-tolerance` | 0.1 | allowed length delta with `--allow-dynamic-body` |
@@ -125,11 +128,19 @@ Options:
 > A `SLEEP(6)` attack must be allowed to finish; a 5–6s timeout turns a real
 > vulnerability into a false negative.
 
+The initial candidate is gated by `--candidate-samples` (default 2 attack) +
+`--candidate-baseline-samples` (default 1) before full verification, avoiding a
+verification storm on a one-off network spike. A failed gate is
+`candidate-false-positive`, not 25 probes.
+
 `confirmed` requires delay proportionality plus status/body checks:
 - Static/stable baseline: status equality + body-hash equality.
 - Dynamic baseline or reflected header: body-hash is skipped; a second template
   is required (default mode), or >=2 independent templates in
   `--all-time-templates` mode.
+- IP headers (`X-Forwarded-For`, `X-Client-IP`, `X-Real-IP`) use IP-prefixed
+  payloads first; `--all-time-templates`/`--all-error-payloads` test both
+  IP-prefixed and standard variants.
 - Status change (including 500) and body mismatch are `unverified-status` /
   `unverified-body`, not `clean` or `confirmed`. `--allow-status-change` /
   `--allow-dynamic-body` are explicit overrides. `500` is not treated as
@@ -145,10 +156,13 @@ python3 scanner.py -f targets.txt --error-based
 ```
 
 Runs once per combination (primary DBMS). Default sends the first 3 payloads
-(`'`, `"`, `')`); `--all-error-payloads` sends all 8. A control payload is sent
-after the first hit; >=2 hits are required. Verdict is `error-probable` (not
-auto-`confirmed`) — review the samples before reporting. It is written to
-`--leads`, never `--vuln`.
+(`'`, `"`, `')`); `--all-error-payloads` sends all standard payloads (plus IP variants for IP headers). For IP headers
+(`X-Forwarded-For`, `X-Client-IP`, `X-Real-IP`) the first variants and the control
+are IP-prefixed (`1.2.3.4...`), so permissive IP validators do not drop them.
+A control payload is sent after the first hit:
+- `>=2` hits → `error-probable`
+- `1` hit with clean control → **`error-possible`**
+Both are leads written to `--leads`, never `--vuln`; review the samples.
 
 ### 2b) Boolean-based (simple)
 
@@ -158,7 +172,7 @@ python3 scanner.py -f targets.txt --boolean-based --headers User-Agent
 
 Sends true/false pairs per configured header and repeats `--boolean-rounds`
 (default 3). By default it stops at the first matching pair; use
-`--all-boolean-pairs` to test all 5 pairs. A pair is reported as
+`--all-boolean-pairs` to test all pairs (5 standard; 8 for IP headers). A pair is reported as
 `boolean-probable` only when the baseline is stable, true/false differ
 consistently, and one side matches the baseline. This is a simple heuristic,
 not a sqlmap replacement; verify manually.
@@ -231,18 +245,19 @@ python3 scanner.py -f targets.txt \
 > Do not put `--headers` on a line by itself: the value must follow on the same
 > line (or after a trailing `\`), otherwise argparse sees a missing argument.
 
-Scale: 1 URL x 1 path = **576 jobs / 9,648 base requests**; multiply by paths and
-targets. Run `--dry-run` first. `--max-jobs 0` disables the guard; `--force` is
-only for a deliberate unlimited run. Add `--capture-all`/`--full-jsonl` only for
-small scopes, and `--json-body`/`--header-file`/`--cookie-file` for body/auth.
+Scale: 1 URL x 1 path = **576 jobs / 12,024 base requests** (IP headers add
+IP-prefixed variants); multiply by paths and targets. Run `--dry-run` first.
+`--max-jobs 0` disables the guard; `--force` is only for a deliberate unlimited
+run. Add `--capture-all`/`--full-jsonl` only for small scopes, and
+`--json-body`/`--header-file`/`--cookie-file` for body/auth.
 
 ### What a comprehensive run actually covers
 
 | Technique | DBMS | Notes |
 |---|---|---|
-| Time-based | **all selected** | DBMS-specific; 9 templates; dynamic/reflected body uses cross-template >=2 in all-time mode |
-| Error-based | **primary only** | payloads are DBMS-agnostic; 8 with `--all-error-payloads`; control + >=2 hits |
-| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs; default stops at first match; `--all-boolean-pairs` tests all |
+| Time-based | **all selected** | DBMS-specific; 9 standard + 9 IP-prefixed for IP headers; dynamic/reflected uses cross-template >=2 in all-time mode |
+| Error-based | **primary only** | DBMS-agnostic; 8 standard + 8 IP-prefixed for IP headers; control; 1 hit = error-possible, >=2 = error-probable |
+| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs + 3 IP quote-pairs for IP headers; default stops at first match; `--all-boolean-pairs` tests all |
 | Encoders | all selected | raw/url/double; each multiplies the job matrix |
 | Headers | 8 | one at a time; Host/Cookie/Authorization are not payload-injected |
 | Methods | 6 | HEAD/OPTIONS have no body; error/boolean are weak there |
@@ -315,7 +330,7 @@ python3 scanner.py --urls-file json_endpoints.txt \
 - `--follow-redirects` if the target redirects (301/302) to the real app.
 - `--capture-all` saves every probe (huge); `--full-jsonl` puts bodies into JSONL.
 - `--resume` continues a long run; records are written per combination.
-- `--vuln` = time confirmed only; `--leads` = error/boolean probable.
+- `--vuln` = time confirmed only; `--leads` = error-probable/error-possible/boolean leads.
 
 ### What is not covered
 
@@ -330,8 +345,10 @@ python3 scanner.py --urls-file json_endpoints.txt \
 ### Safety / scale checklist
 
 - `--dry-run` first; it prints base requests and verification cost per candidate.
-- 1 URL x 1 path with the full matrix = **576 jobs / 9,648 base requests**.
-  Multiply by paths x targets; verification is extra.
+- 1 URL x 1 path with the full matrix = **576 jobs / 12,024 base requests**
+  (IP headers add variants). Multiply by paths x targets; verification is extra.
+- Candidate gate adds `--candidate-samples` attack + `--candidate-baseline-samples`
+  baseline requests per candidate before the full verification.
 - Keep `--max-jobs` finite; `0` disables the guard; `--force` is redundant with 0.
 - Use `--unverified` to separate blocked/not-found/redirect/rate-limited records
   from `clean`; do not aggregate them as tested.
@@ -347,9 +364,9 @@ python3 scanner.py --urls-file json_endpoints.txt \
 
 | Category | Defined | Default | Full |
 |---|---|---|---|
-| Time templates | 9 (mysql 3, postgres 2, mssql 2, oracle 2) | first template per selected DBMS | `--all-time-templates` (alias `--all-payloads`) |
-| Error payloads | 8 | first 3 (`'`, `"`, `')`) | `--all-error-payloads` |
-| Boolean pairs | 5 pairs / 10 strings | first matching pair | `--all-boolean-pairs` |
+| Time templates | 9 standard + 9 IP-prefixed for IP headers | first template per selected DBMS (IP-prefixed first for IP headers) | `--all-time-templates` (both variants) |
+| Error payloads | 8 standard + 8 IP-prefixed for IP headers | first 3 (IP-prefixed first for IP headers) | `--all-error-payloads` (both) |
+| Boolean pairs | 5 standard + 3 IP quote-pairs for IP headers | first matching pair (IP quote-pairs first for IP headers) | `--all-boolean-pairs` (both) |
 | Encoders | 3 (raw/url/double) | `--encoders` selected | same |
 | Injectable headers | 8 default | `--headers` selected | same |
 
@@ -371,8 +388,8 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--dbms` | mysql | mysql,postgres,mssql,oracle |
 | `--time-based` / `--no-time` | on | enable/disable time-based detection |
 | `--error-based` | off | error-based detection |
-| `--all-time-templates` / `--all-payloads` | off | all time templates per DBMS |
-| `--all-error-payloads` | off | all 8 error payloads (default first 3) |
+| `--all-time-templates` / `--all-payloads` | off | all time templates per DBMS (standard + IP-prefixed for IP headers) |
+| `--all-error-payloads` | off | all error payloads (standard + IP-prefixed for IP headers) |
 | `--header "K: V"` | — | static header (auth/cookie), repeatable |
 | `--header-file` | — | file of static `K: V` headers |
 | `--cookie VALUE` / `--cookie-file` | — | Cookie value (file preferred) |
@@ -380,13 +397,15 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--json-body JSON` | — | JSON body (sets `Content-Type: application/json`) |
 | `--boolean-based` | off | simple boolean-based blind pairs |
 | `--boolean-rounds N` | 3 | rounds per boolean pair |
-| `--all-boolean-pairs` | off | test all 5 boolean pairs (default stops at first match) |
+| `--all-boolean-pairs` | off | all boolean pairs (standard + IP quote-pairs for IP headers) |
 | `--proxy URL` | — | HTTP(S) proxy, e.g. `http://127.0.0.1:8080` |
 | `--threads N` | 4 | parallel hosts (each host sequential) |
 | `--delay S` | 0.2 | delay between requests |
 | `--jitter S` | 0.1 | random jitter |
 | `--timeout S` | 10 | request timeout |
 | `--verify-rounds N` | 5 | verification rounds per time candidate |
+| `--candidate-samples N` | 2 | extra attack samples before full verification |
+| `--candidate-baseline-samples N` | 1 | extra baseline samples before full verification |
 | `--candidate-delta S` | 3.5 | attack-baseline delay delta to consider a candidate |
 | `--candidate-min S` | 4.5 | minimum attack elapsed seconds |
 | `--confirm-delta S` | 3.5 | SLEEP6 median must exceed baseline by this |
@@ -395,10 +414,10 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--follow-redirects` | off | follow redirects |
 | `--randomize` | off | shuffle host/job order |
 | `--seed N` | — | seed for `--randomize` |
-| `--timestamp` | off | append `YYYYmmdd-HHMMSS` to out/vuln/leads names |
+| `--timestamp` | off | append `YYYYmmdd-HHMMSS` to out/vuln/leads/unverified names |
 | `--out FILE` | header_sqli_results.jsonl | JSONL output |
 | `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
-| `--leads FILE` | header_sqli_leads.txt | error-probable / boolean-probable leads |
+| `--leads FILE` | header_sqli_leads.txt | error-probable / error-possible / boolean-probable leads |
 | `--unverified FILE` | header_sqli_unverified.txt | untested/unverified records (blocked/404/redirect/network/probe errors, unverified-body/status/dynamic) |
 | `--allow-status-change` | off | skip status equality; 500/status change becomes unverified-status otherwise |
 | `--allow-dynamic-body` | off | use body-length tolerance instead of hash (otherwise dynamic/reflection auto-skips) |
@@ -407,7 +426,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--evidence-dir DIR` | header_sqli_evidence | raw evidence dir (0700/0600) |
 | `--capture-all` | off | raw evidence for every probe |
 | `--max-body N` | 200000 | max response chars stored per body |
-| `--max-jobs N` | 20000 | refuse larger base-request scans unless `--force` (verification extra) |
+| `--max-jobs N` | 20000 | refuse larger base-request scans unless `--force` (verification/gate extra) |
 | `--force` | off | ignore `--max-jobs` |
 | `--resume` | off | skip covered tested combinations; retry untested/unverified (per mode) |
 | `--dry-run` | off | print plan, no requests |
@@ -469,10 +488,10 @@ python3 scanner.py -f targets.txt \
 
 - `--out` JSONL: one record per attempt with `state` (reachability),
   `verdict` (detection), `reason`, `coverage`, and `config`; verdicts include
-  `clean`, `confirmed`, `error-probable`, `boolean-probable`,
-  `candidate-false-positive`, `unverified-*`, `untested`.
+  `clean`, `confirmed`, `error-probable`, `error-possible`,
+  `boolean-probable`, `candidate-false-positive`, `unverified-*`, `untested`.
 - `--vuln`: **confirmed** findings only.
-- `--leads`: **error-probable** and **boolean-probable** leads only (manual review; not confirmed).
+- `--leads`: **error-probable**, **error-possible**, and **boolean-probable** leads only (manual review; not confirmed).
 - `--unverified`: **untested**/`unverified-*` records (blocked, 404, redirect,
   auth-required, method-not-allowed, rate-limited, unavailable, network error,
   `unverified-status`, `unverified-body`, `unverified-dynamic`).
@@ -513,7 +532,8 @@ and handle them according to your engagement rules.
 - Resume covers only `state=ok` tested records; `untested`/`unverified-*` are
   retried (per mode). Records from older versions without `state` are re-tested.
 - Resume and evidence include a short `config` hash (auth headers/cookies, body,
-  proxy, redirects, timeout, verification rounds, thresholds, allow flags).
+  proxy, redirects, timeout, verification rounds, candidate gate samples,
+  thresholds, allow flags).
   Changing any of them forces re-test; changing only
   `--all-time-templates`/`--all-error-payloads`/`--all-boolean-pairs` is handled
   by coverage.
