@@ -217,6 +217,7 @@ python3 scanner.py -f targets.txt \
   --timeout 12 --delay 0.1 --jitter 0.1 --threads 8 \
   --max-jobs 50000 \
   --out all.jsonl --vuln confirmed.txt --leads leads.txt \
+  --unverified unverified.txt \
   --evidence-dir evidence/all
 ```
 
@@ -272,7 +273,8 @@ python3 scanner.py --urls-file candidates.txt \
   --all-time-templates --all-error-payloads --all-boolean-pairs \
   --verify-rounds 5 --boolean-rounds 3 \
   --timeout 12 --threads 8 --out deep.jsonl \
-  --vuln deep_vuln.txt --leads deep_leads.txt
+  --vuln deep_vuln.txt --leads deep_leads.txt \
+  --unverified deep_unverified.txt
 ```
 
 3. **All-DBMS time** (only time is DBMS-specific):
@@ -324,9 +326,11 @@ python3 scanner.py --urls-file json_endpoints.txt \
 - 1 URL x 1 path with the full matrix = **576 jobs / 9,648 base requests**.
   Multiply by paths x targets; verification is extra.
 - Keep `--max-jobs` finite; `0` disables the guard; `--force` is redundant with 0.
+- Use `--unverified` to separate blocked/not-found/redirect/rate-limited records
+  from `clean`; do not aggregate them as tested.
 - Split by host/path; add `--resume`; use `--delay`/`--jitter` and `--proxy`.
 - `--timeout` must exceed SLEEP(6); the tool raises <9s to 9s.
-- Output parent directories are created automatically; `--out`/`--vuln`/`--leads`
+- Output parent directories are created automatically; `--out`/`--vuln`/`--leads`/`--unverified`
   must be distinct and not directories; `--evidence-dir` must not be a file or
   conflict with them.
 
@@ -388,6 +392,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--out FILE` | header_sqli_results.jsonl | JSONL output |
 | `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
 | `--leads FILE` | header_sqli_leads.txt | error-probable / boolean-probable leads |
+| `--unverified FILE` | header_sqli_unverified.txt | untested/unverified records (blocked/404/redirect/network/probe errors) |
 | `--allow-status-change` | off | skip baseline/attack status equality for time/boolean comparisons |
 | `--allow-dynamic-body` | off | allow body changes; use length tolerance instead of body hash |
 | `--body-len-tolerance` | 0.1 | allowed body length delta with `--allow-dynamic-body` |
@@ -397,7 +402,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--max-body N` | 200000 | max response chars stored per body |
 | `--max-jobs N` | 20000 | refuse larger base-request scans unless `--force` (verification extra) |
 | `--force` | off | ignore `--max-jobs` |
-| `--resume` | off | skip combinations already covered (coverage+config-aware) |
+| `--resume` | off | skip covered tested combinations; retry untested/unverified (per mode) |
 | `--dry-run` | off | print plan, no requests |
 
 ---
@@ -455,16 +460,19 @@ python3 scanner.py -f targets.txt \
 
 ## Output
 
-- `--out` JSONL: one record per attempt with verdict (`clean`,
-  `confirmed`, `error-probable`, `boolean-probable`,
-  `candidate-false-positive`, `unverified-error`).
+- `--out` JSONL: one record per attempt with `state` (reachability),
+  `verdict` (detection), `reason`, `coverage`, and `config`; verdicts include
+  `clean`, `confirmed`, `error-probable`, `boolean-probable`,
+  `candidate-false-positive`, `unverified-*`, `untested`.
 - `--vuln`: **confirmed** findings only.
 - `--leads`: **error-probable** and **boolean-probable** leads only (manual review; not confirmed).
+- `--unverified`: **untested**/`unverified-*` records (blocked, 404, redirect,
+  auth-required, method-not-allowed, rate-limited, unavailable, network error).
 - `--evidence-dir`: raw request/response files (`--capture-all`), plus a
   consolidated `finding_<hash>.txt` per finding.
-- Parent directories for `--out`, `--vuln`, and `--leads` are created
-  automatically. Those three paths must be distinct and must not be directories;
-  `--evidence-dir` must not be a file or conflict with them.
+- Parent directories for `--out`, `--vuln`, `--leads`, and `--unverified` are
+  created automatically. Those paths must be distinct and must not be
+  directories; `--evidence-dir` must not be a file or conflict with them.
 - JSONL records include `coverage` and `config`; evidence files include `config`.
 
 Evidence files can contain credentials/PII — keep them in a protected directory
@@ -489,8 +497,13 @@ and handle them according to your engagement rules.
 - Cloudflare/WAF 403 responses are recorded, but the payload may never reach the backend.
   A 403-dominant run is **not tested**, not `clean`; find the origin IP or bypass the WAF first.
 - POST/PUT/PATCH use a form body by default; for JSON APIs pass `--json-body '{"k":"v"}'`.
-- JSONL/confirmed/leads records are written per combination (immediately);
-  a kill no longer loses completed combinations. Use `--resume` for the rest.
+- `clean` means a **valid reachable response** and no signal. `blocked` (403),
+  `rate-limited` (429), `unavailable` (502/503/504), `redirect` (3xx without
+  `--follow-redirects`), `not-found` (404/410), `auth-required` (401/407),
+  `method-not-allowed` (405/501), and `network-error` are recorded as
+  `untested` with a `state`; they go to `--unverified`, never `clean`.
+- Resume covers only `state=ok` tested records; `untested`/`unverified-*` are
+  retried (per mode). Records from older versions without `state` are re-tested.
 - Resume and evidence include a short `config` hash (auth headers/cookies, body,
   proxy, redirects, timeout, verification rounds, thresholds, allow flags).
   Changing any of them forces re-test; changing only

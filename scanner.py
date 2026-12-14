@@ -153,6 +153,37 @@ def body_hash(resp):
         return ""
 
 
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+BLOCKED_STATUSES = {403}
+RATE_LIMIT_STATUSES = {429}
+UNAVAILABLE_STATUSES = {502, 503, 504}
+NOT_FOUND_STATUSES = {404, 410}
+AUTH_STATUSES = {401, 407}
+METHOD_STATUSES = {405, 501}
+
+
+def classify_result(result, args):
+    """Reachability state for a probe result (not a detection verdict)."""
+    if not result or not result.get("ok"):
+        return "network-error"
+    status = result.get("status")
+    if status in BLOCKED_STATUSES:
+        return "blocked"
+    if status in RATE_LIMIT_STATUSES:
+        return "rate-limited"
+    if status in UNAVAILABLE_STATUSES:
+        return "unavailable"
+    if status in REDIRECT_STATUSES and not getattr(args, "follow_redirects", False):
+        return "redirect"
+    if status in NOT_FOUND_STATUSES:
+        return "not-found"
+    if status in AUTH_STATUSES:
+        return "auth-required"
+    if status in METHOD_STATUSES:
+        return "method-not-allowed"
+    return "ok"
+
+
 def slim_result(result):
     """Slim JSONL: no response bodies/headers and no request auth headers."""
     if not isinstance(result, dict):
@@ -329,6 +360,7 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
     names = ("baseline", "true6", "false6", "true3", "zero")
     series = {name: [] for name in names}
     meta_series = {name: [] for name in names}
+    probe_states = []
     false_template = DBMS_FALSE[dbms]
     for _ in range(max(1, args.verify_rounds)):
         benign = encode_value(BASE_HEADERS[header], encoder)
@@ -341,7 +373,8 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
         ]
         for name, value in probes:
             r = probe(url, method, header, value, static_headers, args)
-            if r.get("ok"):
+            st = classify_result(r, args)
+            if r.get("ok") and st == "ok":
                 series[name].append(r["elapsed"])
                 meta_series[name].append({
                     "elapsed": r.get("elapsed"),
@@ -352,9 +385,14 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
             else:
                 series[name].append(None)
                 meta_series[name].append(None)
+                probe_states.append(st)
     m = {k: median(v) for k, v in series.items()}
     if any(m[k] is None for k in m):
-        return "unverified-error", {"medians": m}
+        return "unverified-error", {
+            "medians": m,
+            "state": probe_states[0] if probe_states else "network-error",
+            "states": sorted(set(probe_states)),
+        }
 
     base_items = [x for x in meta_series["baseline"] if x]
     true_items = [x for x in meta_series["true6"] + meta_series["true3"] if x]
@@ -429,28 +467,103 @@ def verify_error(url, method, header, encoder, static_headers, baseline, args):
                 else ERROR_PAYLOADS[:3])
     hits = 0
     samples = []
+    probes_ok = 0
+    probes_blocked = 0
+    blocked_states = []
     control_checked = False
     control_hit = False
+    control_state = None
     for payload in payloads:
         r = probe(url, method, header, encode_value(payload, encoder),
                   static_headers, args, capture=True)
-        hit = error_hit(r) and not error_hit(baseline)
+        st = classify_result(r, args)
+        valid = bool(r.get("ok")) and st == "ok"
+        if valid:
+            probes_ok += 1
+        else:
+            probes_blocked += 1
+            blocked_states.append(st)
+        hit = valid and error_hit(r) and not error_hit(baseline)
         samples.append({"payload": payload, "status": r.get("status"),
-                        "elapsed": r.get("elapsed"), "hit": hit})
+                        "elapsed": r.get("elapsed"), "state": st, "hit": hit})
         if not hit:
             continue
         hits += 1
         if not control_checked:
             control = probe(url, method, header, encode_value("nvn", encoder),
                             static_headers, args, capture=True)
-            control_hit = error_hit(control)
+            control_state = classify_result(control, args)
+            control_hit = control_state == "ok" and error_hit(control)
             control_checked = True
+            if control_state != "ok":
+                return "unverified-error", {
+                    "state": control_state,
+                    "control_hit": False,
+                    "control_state": control_state,
+                    "hits": hits,
+                    "payloads_tested": len(payloads),
+                    "probes_ok": probes_ok,
+                    "probes_blocked": probes_blocked,
+                    "states": sorted(set(blocked_states + [control_state])),
+                    "samples": samples,
+                }
             if control_hit:
-                return "clean", {"control_hit": True, "samples": samples}
-    return ("error-probable" if hits >= 2 else "clean"), {
+                return "clean", {
+                    "state": "ok",
+                    "control_hit": True,
+                    "control_state": "ok",
+                    "hits": hits,
+                    "payloads_tested": len(payloads),
+                    "probes_ok": probes_ok,
+                    "probes_blocked": probes_blocked,
+                    "states": sorted(set(blocked_states)),
+                    "samples": samples,
+                }
+    if hits >= 2:
+        return "error-probable", {
+            "state": "ok",
+            "control_hit": control_hit,
+            "control_state": control_state,
+            "hits": hits,
+            "payloads_tested": len(payloads),
+            "probes_ok": probes_ok,
+            "probes_blocked": probes_blocked,
+            "states": sorted(set(blocked_states)),
+            "samples": samples,
+        }
+    if probes_ok == 0:
+        return "untested", {
+            "state": blocked_states[0] if blocked_states else "network-error",
+            "control_hit": control_hit,
+            "control_state": control_state,
+            "hits": hits,
+            "payloads_tested": len(payloads),
+            "probes_ok": probes_ok,
+            "probes_blocked": probes_blocked,
+            "states": sorted(set(blocked_states)),
+            "samples": samples,
+        }
+    if probes_blocked:
+        return "untested", {
+            "state": blocked_states[0],
+            "control_hit": control_hit,
+            "control_state": control_state,
+            "hits": hits,
+            "payloads_tested": len(payloads),
+            "probes_ok": probes_ok,
+            "probes_blocked": probes_blocked,
+            "states": sorted(set(blocked_states)),
+            "samples": samples,
+        }
+    return "clean", {
+        "state": "ok",
         "control_hit": control_hit,
+        "control_state": control_state,
         "hits": hits,
         "payloads_tested": len(payloads),
+        "probes_ok": probes_ok,
+        "probes_blocked": probes_blocked,
+        "states": [],
         "samples": samples,
     }
 
@@ -485,6 +598,9 @@ def verify_boolean(url, method, header, encoder, static_headers, args):
                 for x in items]
 
     matches = []
+    pairs_tested = 0
+    pairs_blocked = 0
+    blocked_states = []
     for true_p, false_p, tag in BOOLEAN_PAIRS:
         bases, trues, falses = [], [], []
         ok = True
@@ -492,14 +608,21 @@ def verify_boolean(url, method, header, encoder, static_headers, args):
             b = probe(url, method, header, benign, static_headers, args)
             t = probe(url, method, header, encode_value(true_p, encoder), static_headers, args)
             f = probe(url, method, header, encode_value(false_p, encoder), static_headers, args)
-            if not (b.get("ok") and t.get("ok") and f.get("ok")):
+            results = (b, t, f)
+            states = [classify_result(x, args) for x in results]
+            if not all(x.get("ok") for x in results) or any(s != "ok" for s in states):
+                blocked_states.extend(s for s in states if s != "ok")
+                if not any(s != "ok" for s in states):
+                    blocked_states.append("network-error")
                 ok = False
                 break
             bases.append(b)
             trues.append(t)
             falses.append(f)
         if not ok:
+            pairs_blocked += 1
             continue
+        pairs_tested += 1
         if not all(_same_response(bases[0], x, args) for x in bases[1:]):
             continue
         if any(_same_response(t, f, args) for t, f in zip(trues, falses)):
@@ -516,6 +639,10 @@ def verify_boolean(url, method, header, encoder, static_headers, args):
             "baseline": brief(bases),
             "true": brief(trues),
             "false": brief(falses),
+            "pairs_tested": pairs_tested,
+            "pairs_blocked": pairs_blocked,
+            "states": sorted(set(blocked_states)),
+            "state": "ok",
         }
         matches.append(match)
         if not getattr(args, "all_boolean_pairs", False):
@@ -525,29 +652,66 @@ def verify_boolean(url, method, header, encoder, static_headers, args):
         meta["pairs"] = matches
         meta["pairs_matched"] = len(matches)
         return "boolean-probable", meta
-    return "clean", {"rounds": rounds, "pairs_tested": len(BOOLEAN_PAIRS)}
+    base = {
+        "rounds": rounds,
+        "pairs_tested": pairs_tested,
+        "pairs_blocked": pairs_blocked,
+        "states": sorted(set(blocked_states)),
+    }
+    if pairs_tested == 0:
+        base["state"] = blocked_states[0] if blocked_states else "network-error"
+        return "untested", base
+    if pairs_blocked:
+        base["state"] = blocked_states[0]
+        return "untested", base
+    base["state"] = "ok"
+    return "clean", base
 
 
-def scan_combination(url, method, header, dbms, encoder, static_headers, args):
+def scan_combination(url, method, header, dbms, encoder, static_headers, args, run_modes=None):
     records = []
-    error_mode = args.error_based and dbms == getattr(args, "primary_dbms", dbms)
+    time_mode = args.time_based and (run_modes is None or "time" in run_modes)
+    error_mode = (args.error_based and dbms == getattr(args, "primary_dbms", dbms)
+                  and (run_modes is None or "error" in run_modes))
     boolean_mode = (getattr(args, "boolean_based", False)
-                    and dbms == getattr(args, "primary_dbms", dbms))
-    if not args.time_based and not error_mode and not boolean_mode:
+                    and dbms == getattr(args, "primary_dbms", dbms)
+                    and (run_modes is None or "boolean" in run_modes))
+    if not time_mode and not error_mode and not boolean_mode:
         return records
     baseline = probe(
         url, method, header, encode_value(BASE_HEADERS[header], encoder),
         static_headers, args, capture=args.error_based,
     )
-    if args.time_based:
+    baseline_state = classify_result(baseline, args)
+    if baseline_state != "ok":
+        records.append({
+            "mode": "precheck", "url": url, "method": method, "header": header,
+            "dbms": dbms, "encoder": encoder, "payload": None,
+            "baseline": record_result(baseline, args), "attack": None,
+            "state": baseline_state, "verdict": "untested",
+            "reason": "baseline-" + baseline_state,
+            "coverage": "none", "config": getattr(args, "config_hash", ""),
+        })
+        return records
+    if time_mode:
         for template in (DBMS_TIME[dbms] if args.all_payloads else [DBMS_TIME[dbms][0]]):
             attack_value = encode_value(template.format(s=6), encoder)
             attack = probe(url, method, header, attack_value, static_headers, args)
+            attack_state = classify_result(attack, args)
             verdict = "clean"
             verification = None
-            if time_candidate(baseline, attack, args):
+            state = "ok"
+            if not attack.get("ok") or attack_state != "ok":
+                verdict = "untested"
+                state = attack_state
+                reason = "attack-" + attack_state
+            elif time_candidate(baseline, attack, args):
                 verdict, verification = verify_time(url, method, header, dbms, encoder,
                                                     static_headers, template, args)
+                state = (verification or {}).get("state", "ok")
+                reason = verdict
+            else:
+                reason = "no-candidate"
             records.append({
                 "mode": "time", "url": url, "method": method, "header": header,
                 "dbms": dbms, "encoder": encoder, "payload": attack_value,
@@ -555,29 +719,34 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args):
                 "attack": record_result(attack, args),
                 "coverage": ("all" if args.all_payloads else "first"),
                 "config": getattr(args, "config_hash", ""),
+                "state": state, "reason": reason,
                 "verdict": verdict, "verification": verification,
             })
     if error_mode:
         verdict, verification = verify_error(url, method, header, encoder,
                                              static_headers, baseline, args)
+        err_state = (verification or {}).get("state", "ok")
         records.append({
             "mode": "error", "url": url, "method": method, "header": header,
             "dbms": dbms, "encoder": encoder, "payload": "error-payload-set",
             "baseline": record_result(baseline, args), "attack": None,
             "coverage": ("all" if getattr(args, "all_error_payloads", False) else "first3"),
             "config": getattr(args, "config_hash", ""),
+            "state": err_state, "reason": verdict,
             "verdict": verdict, "verification": verification,
         })
     if boolean_mode:
         verdict, verification = verify_boolean(url, method, header, encoder,
                                                static_headers, args)
         payload = verification.get("true_payload") if isinstance(verification, dict) else None
+        bool_state = (verification or {}).get("state", "ok")
         records.append({
             "mode": "boolean", "url": url, "method": method, "header": header,
             "dbms": dbms, "encoder": encoder, "payload": payload,
             "baseline": record_result(baseline, args), "attack": None,
             "coverage": ("boolall" if getattr(args, "all_boolean_pairs", False) else "default"),
             "config": getattr(args, "config_hash", ""),
+            "state": bool_state, "reason": verdict,
             "verdict": verdict, "verification": verification,
         })
     return records
@@ -610,6 +779,11 @@ def load_done(path):
             for line in fh:
                 try:
                     r = json.loads(line)
+                    if r.get("state", "") != "ok":
+                        continue
+                    verdict = r.get("verdict", "")
+                    if verdict == "untested" or verdict.startswith("unverified"):
+                        continue
                     done.add((r.get("url"), r.get("method"), r.get("header"),
                               r.get("dbms"), r.get("encoder"), r.get("mode"),
                               r.get("coverage", ""), r.get("config", "")))
@@ -792,6 +966,16 @@ def persist_records(recs, args):
                             rec["url"], rec["method"], rec["header"], rec["dbms"],
                             rec["encoder"], rec["verdict"],
                             json.dumps(rec.get("verification"))))
+        if args.unverified:
+            with open(args.unverified, "a", encoding="utf-8") as fh:
+                for rec in recs:
+                    verdict = rec.get("verdict", "")
+                    if verdict == "untested" or verdict.startswith("unverified"):
+                        fh.write("%s | %s | %s | %s | %s | %s | %s | %s | %s\n" % (
+                            rec.get("url"), rec.get("method"), rec.get("header"),
+                            rec.get("dbms"), rec.get("encoder"), verdict,
+                            rec.get("state", ""), rec.get("reason", ""),
+                            json.dumps(rec.get("verification"))))
         if args.full_jsonl:
             try:
                 os.chmod(args.out, 0o600)
@@ -812,7 +996,8 @@ def validate_output_paths(args, p):
         p.error("--out must not be empty")
     if not args.evidence_dir:
         p.error("--evidence-dir must not be empty")
-    entries = [("--out", args.out), ("--vuln", args.vuln), ("--leads", args.leads)]
+    entries = [("--out", args.out), ("--vuln", args.vuln), ("--leads", args.leads),
+               ("--unverified", args.unverified)]
     seen = {}
     for flag, path in entries:
         if not path:
@@ -885,6 +1070,8 @@ def main():
     p.add_argument("--vuln", default="header_sqli_confirmed.txt")
     p.add_argument("--leads", default="header_sqli_leads.txt",
                    help="error-probable / boolean-probable leads output (separate from confirmed)")
+    p.add_argument("--unverified", default="header_sqli_unverified.txt",
+                   help="untested/unverified records (blocked/404/redirect/network/probe errors)")
     p.add_argument("--evidence-dir", default="header_sqli_evidence", help="raw evidence dir (0700, files 0600)")
     p.add_argument("--capture-all", action="store_true", help="save raw request+response for EVERY probe")
     p.add_argument("--full-jsonl", action="store_true", help="include response bodies/headers in JSONL (sensitive, large)")
@@ -915,6 +1102,8 @@ def main():
         args.vuln = timestamp_path(args.vuln, stamp)
         if args.leads:
             args.leads = timestamp_path(args.leads, stamp)
+        if args.unverified:
+            args.unverified = timestamp_path(args.unverified, stamp)
         if args.resume:
             log("[warn] --timestamp with --resume uses a new output name; previous run may not be found")
 
@@ -1003,7 +1192,7 @@ def main():
                 % (planned, args.max_jobs))
 
     try:
-        for path in (args.out, args.vuln, args.leads):
+        for path in (args.out, args.vuln, args.leads, args.unverified):
             ensure_parent(path)
     except OSError as exc:
         p.error("cannot create output directory: %s" % exc)
@@ -1015,6 +1204,8 @@ def main():
         open(args.vuln, "w", encoding="utf-8").close()
     if args.leads and not args.resume:
         open(args.leads, "w", encoding="utf-8").close()
+    if args.unverified and not args.resume:
+        open(args.unverified, "w", encoding="utf-8").close()
 
     log("HeaderSQLiScan v2: urls=%d jobs=%d planned=%d dbms=%s encoders=%s time=%s error=%s capture_all=%s full_jsonl=%s randomize=%s"
         % (len(urls), len(jobs), planned, ",".join(dbms_list), ",".join(encoders),
@@ -1046,11 +1237,13 @@ def main():
             if boolean_mode:
                 modes.append(("boolean", "boolall" if getattr(args, "all_boolean_pairs", False) else "default"))
             base_key = (u, method, header, dbms, encoder)
-            if modes and all(coverage_done(done, base_key, m, c, args.config_hash)
-                             for m, c in modes):
+            run_modes = [m for m, c in modes
+                         if not coverage_done(done, base_key, m, c, args.config_hash)]
+            if not run_modes:
                 continue
             try:
-                recs = scan_combination(u, method, header, dbms, encoder, static_headers, args)
+                recs = scan_combination(u, method, header, dbms, encoder,
+                                        static_headers, args, run_modes=set(run_modes))
             except Exception as exc:
                 log("[%s] ERROR %s" % (u, exc))
                 continue
@@ -1078,11 +1271,16 @@ def main():
                 continue
             all_results.extend(recs)
 
-    confirmed = [r for r in all_results if r["verdict"] == "confirmed"]
-    errors = [r for r in all_results if r["verdict"] == "error-probable"]
-    booleans = [r for r in all_results if r["verdict"] == "boolean-probable"]
-    log("Done. attempts=%d confirmed=%d error-probable=%d boolean-probable=%d out=%s"
-        % (len(all_results), len(confirmed), len(errors), len(booleans), args.out))
+    confirmed = [r for r in all_results if r.get("verdict") == "confirmed"]
+    errors = [r for r in all_results if r.get("verdict") == "error-probable"]
+    booleans = [r for r in all_results if r.get("verdict") == "boolean-probable"]
+    untested = [r for r in all_results if r.get("verdict") == "untested"]
+    unverified = [r for r in all_results
+                  if str(r.get("verdict", "")).startswith("unverified")]
+    log("Done. attempts=%d confirmed=%d error-probable=%d boolean-probable=%d "
+        "untested=%d unverified=%d out=%s"
+        % (len(all_results), len(confirmed), len(errors), len(booleans),
+           len(untested), len(unverified), args.out))
     return 0
 
 
