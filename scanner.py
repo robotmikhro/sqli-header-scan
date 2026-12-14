@@ -53,11 +53,8 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 DEFAULT_PATHS = [
-    "/", "/api", "/api/", "/api/v1", "/api/v2",
-    "/v1", "/v1/", "/v2", "/v2/",
-    "/v1/models", "/v1/files", "/v1/chat/completions",
-    "/api/auth/login", "/api/config", "/oauth2/authorize",
-    "/admin", "/admin/", "/login",
+    "/", "/admin", "/v1", "/v2", "/api", "/login",
+    "/auth", "/administrator", "/api/auth/login", "/api/config",
 ]
 DEFAULT_METHODS = ["GET", "POST", "PUT", "OPTIONS", "HEAD", "PATCH"]
 DEFAULT_HEADERS = [

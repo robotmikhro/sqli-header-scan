@@ -66,7 +66,7 @@ python3 scanner.py --help
 ## Quick start
 
 ```bash
-# one host, default paths (/, /api, ...), GET, User-Agent, MySQL
+# one host, 10 default paths (/, /admin, /v1, /v2, /api, /login, /auth, /administrator, /api/auth/login, /api/config), GET, User-Agent, MySQL
 python3 scanner.py -f targets.txt
 
 # multi-path + multi-header + multi-DBMS
@@ -246,7 +246,8 @@ python3 scanner.py -f targets.txt \
 > line (or after a trailing `\`), otherwise argparse sees a missing argument.
 
 Scale: 1 URL x 1 path = **576 jobs / 12,024 base requests** (IP headers add
-IP-prefixed variants); multiply by paths and targets. Run `--dry-run` first.
+IP-prefixed variants); the 10 default paths = **5,760 jobs / 120,240 base** per
+target. Multiply by targets; run `--dry-run` first.
 `--max-jobs 0` disables the guard; `--force` is only for a deliberate unlimited
 run. Add `--capture-all`/`--full-jsonl` only for small scopes, and
 `--json-body`/`--header-file`/`--cookie-file` for body/auth.
@@ -346,7 +347,8 @@ python3 scanner.py --urls-file json_endpoints.txt \
 
 - `--dry-run` first; it prints base requests and verification cost per candidate.
 - 1 URL x 1 path with the full matrix = **576 jobs / 12,024 base requests**
-  (IP headers add variants). Multiply by paths x targets; verification is extra.
+  (IP headers add variants). The 10 default paths = **5,760 jobs / 120,240 base**
+  per target. Multiply by targets; verification is extra.
 - Candidate gate adds `--candidate-samples` attack + `--candidate-baseline-samples`
   baseline requests per candidate before the full verification.
 - Keep `--max-jobs` finite; `0` disables the guard; `--force` is redundant with 0.
@@ -381,7 +383,7 @@ Error-based and boolean-based run only on the primary DBMS.
 |---|---|---|
 | `-f, --file` | — | target hosts/URLs file |
 | `--urls-file` | — | full URLs (crawl/wayback), tested as-is |
-| `--paths` | common list | comma-separated paths |
+| `--paths` | 10 default paths | comma-separated paths |
 | `--paths-file` | — | file with one path per line (overrides `--paths`) |
 | `--methods` | GET,POST,PUT,OPTIONS,HEAD,PATCH | methods |
 | `--headers` | 8 common headers | headers to inject |
