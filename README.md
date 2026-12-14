@@ -267,7 +267,7 @@ Current-default behavior in a comprehensive run:
   skipped. Use `--no-stop-on-blocked` for the full matrix, or wait and `--resume`
   (resume retries the untested blocked job; if still blocked it stops again).
 - **`--all-time-templates`** disables per-candidate second-template; static
-  pages can confirm on one template, while dynamic/reflected pages need >=2
+  pages can confirm on one template, while dynamic/body-reflected pages need >=2
   confirmed templates or become `unverified-dynamic`. `unverified-second`
   belongs to the non-all-time default path.
 - **Boolean** body reflection returns `unverified-reflected` before pair
