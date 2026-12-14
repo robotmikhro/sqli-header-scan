@@ -259,13 +259,36 @@ targets the base multiplies; split or use `--max-jobs 0`. Run `--dry-run` first.
 `--full-jsonl` only for small scopes, and `--json-body`/`--header-file`/
 `--cookie-file` for body/auth.
 
+Current-default behavior in a comprehensive run:
+
+- **3xx** responses are `untested`/`redirect` (one precheck, no payload modes).
+  Use final URLs or `--follow-redirects`.
+- **429/502/503/504** stops that host by default; remaining host jobs are
+  skipped. Use `--no-stop-on-blocked` for the full matrix, or wait and `--resume`
+  (resume retries the untested blocked job; if still blocked it stops again).
+- **`--all-time-templates`** disables per-candidate second-template; static
+  pages can confirm on one template, while dynamic/reflected pages need >=2
+  confirmed templates or become `unverified-dynamic`. `unverified-second`
+  belongs to the non-all-time default path.
+- **Boolean** reflected headers return `unverified-reflected` before pair
+  testing; dynamic baselines return `unverified-dynamic`; `--all-boolean-pairs`
+  tests all pairs only on stable, non-reflected pages.
+- **Error-based** single hit + clean control is `error-possible` (lead); >=2 is
+  `error-probable`; IP headers test IP-prefixed + standard variants under
+  `--all-error-payloads`.
+- **Candidate gate + verification + reflection marker** are extra requests on
+  top of the 120,240 base. Hosts run sequentially; `--threads` only parallelizes
+  different hosts, so one host with this matrix is slow.
+- **Two targets** = 240,480 base, above the 200,000 default guard: split or pass
+  `--max-jobs 0`.
+
 ### What a comprehensive run actually covers
 
 | Technique | DBMS | Notes |
 |---|---|---|
 | Time-based | **all selected** | DBMS-specific; 9 standard + 9 IP-prefixed for IP headers; dynamic/reflected uses cross-template >=2 in all-time mode |
 | Error-based | **primary only** | DBMS-agnostic; 8 standard + 8 IP-prefixed for IP headers; control; 1 hit = error-possible, >=2 = error-probable |
-| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs + 3 IP quote-pairs for IP headers; default stops at first match; `--all-boolean-pairs` tests all |
+| Boolean-based | **primary only** | DBMS-agnostic; 5 pairs + 3 IP quote-pairs for IP headers; default stops at first match; `--all-boolean-pairs` tests all on stable/non-reflected pages; reflected -> `unverified-reflected`, dynamic -> `unverified-dynamic` |
 | Encoders | all selected | raw/url/double; each multiplies the job matrix |
 | Headers | 8 | one at a time; Host/Cookie/Authorization are not payload-injected |
 | Methods | 6 | HEAD/OPTIONS have no body; error/boolean are weak there |
