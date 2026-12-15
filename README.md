@@ -15,13 +15,17 @@ systems you are authorized to test.
   `X-Client-IP`, `X-Real-IP`, `X-Forwarded-Host`, `X-Original-URL`, `Referer`,
   `Forwarded` (configurable).
 - Tests multiple methods: `GET`, `POST`, `PUT`, `OPTIONS`, `HEAD`, `PATCH`.
-- Tests multiple paths: `/`, `/api`, `/v1`, `/v2`, `/api/v1`, `/api/v2`, plus a
-  common API path list, or any full URL list from a crawler/wayback.
+- Tests 10 default paths: `/`, `/admin`, `/v1`, `/v2`, `/api`, `/login`,
+  `/auth`, `/administrator`, `/api/auth/login`, `/api/config` (override with
+  `--paths`/`--paths-file`), or any full URL list from a crawler/wayback.
 - **Time-based detection** with strict verification: baseline vs `SLEEP(6)` vs
   false-condition (`if(1=2)`) vs `SLEEP(3)` vs `SLEEP(0)`, medians and
   proportionality. `confirmed` requires status/body equality for static pages;
-  body-reflected/dynamic pages skip body-hash and require a second template (default)
-  or >=2 independent templates (`--all-time-templates`).
+  body-reflected/dynamic pages skip body-hash and require a second template
+  (default) or >=2 independent templates (`--all-time-templates`). An initial
+  attack with a status change (e.g. 200→500) is `unverified-status` even without
+  a timing candidate; baseline 500 is marked `baseline_500` and needs >=2
+  confirmed templates in all-time mode.
 - **Error-based detection**: SQL-error regex on response body + headers.
   Default tests 3 payloads (`'`, `"`, `')`) even if the first misses;
   `--all-error-payloads` tests all standard payloads (plus IP-prefixed variants for IP headers). One hit with a clean control is
@@ -29,7 +33,9 @@ systems you are authorized to test.
 - **Simple boolean-based blind**: true/false payload pairs (including the
   `-5127 OR 2687=2687` / `...2688` shape from HackerOne #2597543), repeated
   rounds, stable-baseline comparison. Body-reflected/dynamic pages are
-  `unverified-reflected`/`unverified-dynamic` (not clean). Verdict is
+  `unverified-reflected`/`unverified-dynamic` (not clean). A match caused by a
+  status change is labeled `status_changed=true` / `match_basis=status` (or
+  `status+body`) in `verification`; still a lead, verify manually. Verdict is
   `boolean-probable` (lead), not auto-confirmed.
 - DBMS payload sets: MySQL, PostgreSQL, MSSQL, Oracle.
 - Encoders: `raw`, `url`, `double` (WAF/normalization bypass).
@@ -146,9 +152,15 @@ verification storm on a one-off network spike. A failed gate is
   IP-prefixed and standard variants.
 - Status change (including 500) and body mismatch are `unverified-status` /
   `unverified-body`, not `clean` or `confirmed`. `--allow-status-change` /
-  `--allow-dynamic-body` are explicit overrides. `500` is not treated as
-  untested: error-based detection still runs, and time-based gives an
-  `unverified-status` lead.
+  `--allow-dynamic-body` are explicit overrides. An initial time attack with a
+  status change (even with no delay/candidate) is `unverified-status`
+  (`reason=attack-status`); verification checks status before timing, so a
+  status change is `unverified-status` even if delay is not confirmed.
+- `500` stays reachable (`state=ok`), not `untested`; error-based still runs.
+  Records carry `baseline_status` and `baseline_500`; a baseline-500 endpoint
+  remains testable, but in `--all-time-templates` mode a single confirmed
+  template is downgraded to `unverified-status`
+  (`single-template-baseline-500`) unless another template also confirms.
 
 ### 2) Error-based
 
@@ -166,6 +178,8 @@ A control payload is sent after the first hit:
 - `>=2` hits → `error-probable`
 - `1` hit with clean control → **`error-possible`**
 Both are leads written to `--leads`, never `--vuln`; review the samples.
+`500` responses are still tested; a 500 without matching SQL-error text is not
+an error-based hit (time/boolean modes handle status changes separately).
 
 ### 2b) Boolean-based (simple)
 
@@ -179,9 +193,12 @@ Sends true/false pairs per configured header and repeats `--boolean-rounds`
 `boolean-probable` only when the baseline is stable, true/false differ
 consistently, and one side matches the baseline. Body reflection returns
 `unverified-reflected`; dynamic baselines return `unverified-dynamic`; neither
-is reported as `clean`. With `--boolean-rounds 1` the tool still takes one extra
-baseline sample to test stability. This is a simple heuristic, not a sqlmap
-replacement; verify manually.
+is reported as `clean`. If the matching difference comes from a status change,
+`verification` records `status_changed=true` and `match_basis=status` (or
+`status+body`); it remains a lead and must be verified manually. With
+`--boolean-rounds 1` the tool still takes one extra baseline sample to test
+stability. This is a simple heuristic, not a sqlmap replacement; verify
+manually.
 
 ### 3) Combined (recommended)
 
@@ -267,12 +284,18 @@ Current-default behavior in a comprehensive run:
   skipped. Use `--no-stop-on-blocked` for the full matrix, or wait and `--resume`
   (resume retries the untested blocked job; if still blocked it stops again).
 - **`--all-time-templates`** disables per-candidate second-template; static
-  pages can confirm on one template, while dynamic/body-reflected pages need >=2
-  confirmed templates or become `unverified-dynamic`. `unverified-second`
-  belongs to the non-all-time default path.
+  pages can confirm on one template **except baseline 500**; dynamic/body-reflected
+  pages and baseline 500 need >=2 confirmed templates or become
+  `unverified-dynamic`/`unverified-status` (`single-template-baseline-500`).
+  `unverified-second` belongs to the non-all-time default path.
+- **500** stays reachable (`state=ok`); an initial attack status change is
+  `unverified-status` (`attack-status`); records carry `baseline_status` and
+  `baseline_500`. Error-based still runs; a 500 without SQL-error text is not an
+  error hit.
 - **Boolean** body reflection returns `unverified-reflected` before pair
   testing; dynamic baselines return `unverified-dynamic`; `--all-boolean-pairs`
-  tests all pairs only on stable, non-body-reflected pages.
+  tests all pairs only on stable, non-body-reflected pages. Status-only matches
+  are labeled `status_changed=true`/`match_basis=status`.
 - **Error-based** single hit + clean control is `error-possible` (lead); >=2 is
   `error-probable`; IP headers test IP-prefixed + standard variants under
   `--all-error-payloads`.
@@ -456,7 +479,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
 | `--leads FILE` | header_sqli_leads.txt | error-probable / error-possible / boolean-probable leads |
 | `--unverified FILE` | header_sqli_unverified.txt | untested/unverified records (blocked/404/redirect/network/probe errors, unverified-body/status/dynamic/reflected/second) |
-| `--allow-status-change` | off | skip status equality; 500/status change becomes unverified-status otherwise |
+| `--allow-status-change` | off | skip status equality; initial/verification time status change becomes unverified-status otherwise |
 | `--allow-dynamic-body` | off | use body-length tolerance instead of hash (otherwise dynamic/reflection auto-skips) |
 | `--body-len-tolerance` | 0.1 | allowed body length delta with `--allow-dynamic-body` |
 | `--no-second-template` | off | disable second/cross-template confirmation |
@@ -539,6 +562,9 @@ python3 scanner.py -f targets.txt \
   created automatically. Those paths must be distinct and must not be
   directories; `--evidence-dir` must not be a file or conflict with them.
 - JSONL records include `coverage` and `config`; evidence files include `config`.
+- Time/error/boolean records include `baseline_status` and `baseline_500`;
+  time/boolean `verification` may include `status_changed` and `match_basis`;
+  the final `Done` summary includes `baseline500=N` (records with baseline 500).
 
 Evidence files can contain credentials/PII — keep them in a protected directory
 and handle them according to your engagement rules.
@@ -567,6 +593,10 @@ and handle them according to your engagement rules.
   `--follow-redirects`), `not-found` (404/410), `auth-required` (401/407),
   `method-not-allowed` (405/501), and `network-error` are recorded as
   `untested` with a `state`; they go to `--unverified`, never `clean`.
+- `500` is reachable (`state=ok`), not `untested`; it is tested for SQL errors
+  and delays. Records carry `baseline_status`/`baseline_500`; a time status
+  change (including initial attack 200→500) is `unverified-status`; baseline
+  500 requires >=2 confirmed templates in all-time mode.
 - Resume covers only `state=ok` tested records; `untested`/`unverified-*` are
   retried (per mode). Records from older versions without `state` are re-tested.
 - Resume and evidence include a short `config` hash (auth headers/cookies, body,
@@ -577,8 +607,10 @@ and handle them according to your engagement rules.
   by coverage.
 - Time-based false/zero controls are checked for delay; status/body checks cover
   static true6/true3. Dynamic/body-reflected pages skip body-hash and need the
-  second/cross-template confirmation; status changes (including 500) are
-  `unverified-status`, not `clean`/`confirmed` unless overridden.
+  second/cross-template confirmation; status changes (initial attack and
+  verification, including 500) are `unverified-status`, not `clean`/`confirmed`
+  unless overridden. `baseline_500` is recorded; baseline-500 confirmation
+  requires >=2 templates in all-time mode.
 - HTTP connections are reused per worker thread via `requests.Session`; cookies
   are cleared before/after every probe so requests stay stateless.
 - A 429/502/503/504 response stops that host by default (remaining host jobs are
@@ -595,7 +627,8 @@ and handle them according to your engagement rules.
   negatives/positives; verify manually. It is not a sqlmap replacement.
 - Second-template confirmation is mode-aware: default uses one alternate
   template; `--all-time-templates` uses the already-tested templates and requires
-  >=2 confirming templates when body-hash is skipped (dynamic/body-reflected). Use
+  >=2 confirming templates when body-hash is skipped (dynamic/body-reflected)
+  or baseline status is 500. Use
   `--no-second-template` only when the target/DBMS supports a single syntax; a
   dynamic single-template result is then confirmed by your explicit choice.
 - Timing-based verdicts depend on network stability; run on a stable connection.

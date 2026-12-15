@@ -590,15 +590,16 @@ def verify_time(url, method, header, dbms, encoder, static_headers, template, ar
         "reflected": reflected,
         "baseline_statuses": sorted(baseline_statuses),
         "true_statuses": sorted(true_statuses),
+        "baseline_500": 500 in baseline_statuses,
         "baseline_hashes": sorted(baseline_hashes),
         "true_hashes": sorted(true_hashes),
         "baseline_lens": baseline_lens,
     }
 
-    if not delay_ok:
-        return "candidate-false-positive", meta
     if not status_ok:
         return "unverified-status", meta
+    if not delay_ok:
+        return "candidate-false-positive", meta
     if not body_ok:
         return "unverified-body", meta
 
@@ -839,6 +840,18 @@ def verify_boolean(url, method, header, encoder, static_headers, args, pairs=Non
         false_matches = all(_same_response(b, f, args) for b, f in zip(bases, falses))
         if true_matches == false_matches:
             continue
+        baseline_statuses = sorted({x.get("status") for x in bases})
+        true_statuses = sorted({x.get("status") for x in trues})
+        false_statuses = sorted({x.get("status") for x in falses})
+        status_changed = any(
+            (t.get("status") != b.get("status") or f.get("status") != b.get("status"))
+            for b, t, f in zip(bases, trues, falses)
+        )
+        body_diff = any(t.get("hash") != f.get("hash") for t, f in zip(trues, falses))
+        if status_changed:
+            match_basis = "status+body" if body_diff else "status"
+        else:
+            match_basis = "body"
         match = {
             "pair": tag,
             "true_payload": true_p,
@@ -847,6 +860,11 @@ def verify_boolean(url, method, header, encoder, static_headers, args, pairs=Non
             "baseline": brief(bases),
             "true": brief(trues),
             "false": brief(falses),
+            "baseline_statuses": baseline_statuses,
+            "true_statuses": true_statuses,
+            "false_statuses": false_statuses,
+            "status_changed": status_changed,
+            "match_basis": match_basis,
             "pairs_tested": pairs_tested,
             "pairs_blocked": pairs_blocked,
             "states": sorted(set(blocked_states)),
@@ -900,6 +918,8 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args, r
             "mode": "precheck", "url": url, "method": method, "header": header,
             "dbms": dbms, "encoder": encoder, "payload": None,
             "baseline": record_result(baseline, args), "attack": None,
+            "baseline_status": baseline.get("status"),
+            "baseline_500": baseline.get("status") == 500,
             "state": baseline_state, "verdict": "untested",
             "reason": "baseline-" + baseline_state,
             "coverage": "none", "config": getattr(args, "config_hash", ""),
@@ -949,12 +969,30 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args, r
                         verification["candidate_gate"] = gate_meta
             else:
                 reason = "no-candidate"
+            if (verdict in ("clean", "candidate-false-positive")
+                    and not getattr(args, "allow_status_change", False)
+                    and baseline.get("status") != attack.get("status")):
+                if isinstance(verification, dict):
+                    verification["baseline_status"] = baseline.get("status")
+                    verification["attack_status"] = attack.get("status")
+                    verification["status_changed"] = True
+                else:
+                    verification = {
+                        "baseline_status": baseline.get("status"),
+                        "attack_status": attack.get("status"),
+                        "status_changed": True,
+                    }
+                verdict = "unverified-status"
+                state = "ok"
+                reason = "attack-status"
             records.append({
                 "mode": "time", "url": url, "method": method, "header": header,
                 "dbms": dbms, "encoder": encoder, "payload": attack_value,
                 "variant": variant,
                 "baseline": record_result(baseline, args),
                 "attack": record_result(attack, args),
+                "baseline_status": baseline.get("status"),
+                "baseline_500": baseline.get("status") == 500,
                 "coverage": ("all" if args.all_payloads else "first"),
                 "config": getattr(args, "config_hash", ""),
                 "state": state, "reason": reason,
@@ -965,11 +1003,17 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args, r
                           if r.get("mode") == "time" and r.get("verdict") == "confirmed"]
         if len(time_confirmed) < 2:
             for r in time_confirmed:
-                body_check = (r.get("verification") or {}).get("body_check", "")
-                if body_check.startswith("skipped"):
+                verification = r.get("verification") or {}
+                body_check = verification.get("body_check", "")
+                baseline_500 = verification.get("baseline_500", False)
+                if baseline_500:
+                    r["verdict"] = "unverified-status"
+                    r["reason"] = "single-template-baseline-500"
+                    verification["cross_template"] = len(time_confirmed)
+                elif body_check.startswith("skipped"):
                     r["verdict"] = "unverified-dynamic"
                     r["reason"] = "single-template-dynamic"
-                    r["verification"]["cross_template"] = len(time_confirmed)
+                    verification["cross_template"] = len(time_confirmed)
     if error_mode:
         err_all = error_payloads_for(header)
         err_selected = err_all if getattr(args, "all_error_payloads", False) else err_all[:3]
@@ -983,6 +1027,8 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args, r
             "mode": "error", "url": url, "method": method, "header": header,
             "dbms": dbms, "encoder": encoder, "payload": "error-payload-set",
             "baseline": record_result(baseline, args), "attack": None,
+            "baseline_status": baseline.get("status"),
+            "baseline_500": baseline.get("status") == 500,
             "coverage": ("all" if getattr(args, "all_error_payloads", False) else "first3"),
             "config": getattr(args, "config_hash", ""),
             "state": err_state, "reason": verdict,
@@ -998,6 +1044,8 @@ def scan_combination(url, method, header, dbms, encoder, static_headers, args, r
             "mode": "boolean", "url": url, "method": method, "header": header,
             "dbms": dbms, "encoder": encoder, "payload": payload,
             "baseline": record_result(baseline, args), "attack": None,
+            "baseline_status": baseline.get("status"),
+            "baseline_500": baseline.get("status") == 500,
             "coverage": ("boolall" if getattr(args, "all_boolean_pairs", False) else "default"),
             "config": getattr(args, "config_hash", ""),
             "state": bool_state, "reason": verdict,
@@ -1556,10 +1604,11 @@ def main():
     untested = [r for r in all_results if r.get("verdict") == "untested"]
     unverified = [r for r in all_results
                   if str(r.get("verdict", "")).startswith("unverified")]
+    baseline500 = [r for r in all_results if r.get("baseline_500")]
     log("Done. attempts=%d confirmed=%d error-probable=%d error-possible=%d "
-        "boolean-probable=%d untested=%d unverified=%d out=%s"
+        "boolean-probable=%d untested=%d unverified=%d baseline500=%d out=%s"
         % (len(all_results), len(confirmed), len(errors), len(possibles),
-           len(booleans), len(untested), len(unverified), args.out))
+           len(booleans), len(untested), len(unverified), len(baseline500), args.out))
     return 0
 
 
