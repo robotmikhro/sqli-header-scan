@@ -179,7 +179,10 @@ A control payload is sent after the first hit:
 - `1` hit with clean control → **`error-possible`**
 Both are leads written to `--leads`, never `--vuln`; review the samples.
 `500` responses are still tested; a 500 without matching SQL-error text is not
-an error-based hit (time/boolean modes handle status changes separately).
+an error-based hit. If any payload changes status from baseline, the record is
+`unverified-status` (`status_changed=true`, `baseline_status`) unless
+`--allow-status-change`; with SQL-error text it remains
+`error-possible`/`error-probable`.
 
 ### 2b) Boolean-based (simple)
 
@@ -291,7 +294,8 @@ Current-default behavior in a comprehensive run:
 - **500** stays reachable (`state=ok`); an initial attack status change is
   `unverified-status` (`attack-status`); records carry `baseline_status` and
   `baseline_500`. Error-based still runs; a 500 without SQL-error text is not an
-  error hit.
+  error hit, but a status change makes the error record `unverified-status`
+  (`status_changed=true`) unless `--allow-status-change`.
 - **Boolean** body reflection returns `unverified-reflected` before pair
   testing; dynamic baselines return `unverified-dynamic`; `--all-boolean-pairs`
   tests all pairs only on stable, non-body-reflected pages. Status-only matches
@@ -479,7 +483,7 @@ Error-based and boolean-based run only on the primary DBMS.
 | `--vuln FILE` | header_sqli_confirmed.txt | confirmed findings only |
 | `--leads FILE` | header_sqli_leads.txt | error-probable / error-possible / boolean-probable leads |
 | `--unverified FILE` | header_sqli_unverified.txt | untested/unverified records (blocked/404/redirect/network/probe errors, unverified-body/status/dynamic/reflected/second) |
-| `--allow-status-change` | off | skip status equality; initial/verification time status change becomes unverified-status otherwise |
+| `--allow-status-change` | off | skip status equality; time/error status change becomes unverified-status otherwise |
 | `--allow-dynamic-body` | off | use body-length tolerance instead of hash (otherwise dynamic/reflection auto-skips) |
 | `--body-len-tolerance` | 0.1 | allowed body length delta with `--allow-dynamic-body` |
 | `--no-second-template` | off | disable second/cross-template confirmation |
@@ -563,8 +567,9 @@ python3 scanner.py -f targets.txt \
   directories; `--evidence-dir` must not be a file or conflict with them.
 - JSONL records include `coverage` and `config`; evidence files include `config`.
 - Time/error/boolean records include `baseline_status` and `baseline_500`;
-  time/boolean `verification` may include `status_changed` and `match_basis`;
-  the final `Done` summary includes `baseline500=N` (records with baseline 500).
+  time/error/boolean `verification` may include `status_changed`, and boolean
+  includes `match_basis`; the final `Done` summary includes `baseline500=N`
+  (records with baseline 500).
 
 Evidence files can contain credentials/PII — keep them in a protected directory
 and handle them according to your engagement rules.

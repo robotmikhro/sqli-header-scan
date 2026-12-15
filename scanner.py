@@ -640,6 +640,9 @@ def verify_error(url, method, header, encoder, static_headers, baseline, args,
         payloads = (ERROR_PAYLOADS if getattr(args, "all_error_payloads", False)
                     else ERROR_PAYLOADS[:3])
     control_value = control_value or "nvn"
+    baseline_status = baseline.get("status")
+    status_changed = False
+    probe_statuses = []
     hits = 0
     samples = []
     probes_ok = 0
@@ -655,6 +658,9 @@ def verify_error(url, method, header, encoder, static_headers, baseline, args,
         valid = bool(r.get("ok")) and st == "ok"
         if valid:
             probes_ok += 1
+            probe_statuses.append(r.get("status"))
+            if r.get("status") != baseline_status:
+                status_changed = True
         else:
             probes_blocked += 1
             blocked_states.append(st)
@@ -743,8 +749,26 @@ def verify_error(url, method, header, encoder, static_headers, baseline, args,
             "states": sorted(set(blocked_states)),
             "samples": samples,
         }
+    if status_changed and not getattr(args, "allow_status_change", False):
+        return "unverified-status", {
+            "state": "ok",
+            "status_changed": True,
+            "baseline_status": baseline_status,
+            "probe_statuses": sorted(set(probe_statuses)),
+            "control_hit": control_hit,
+            "control_state": control_state,
+            "hits": hits,
+            "payloads_tested": len(payloads),
+            "probes_ok": probes_ok,
+            "probes_blocked": probes_blocked,
+            "states": [],
+            "samples": samples,
+        }
     return "clean", {
         "state": "ok",
+        "status_changed": status_changed,
+        "baseline_status": baseline_status,
+        "probe_statuses": sorted(set(probe_statuses)),
         "control_hit": control_hit,
         "control_state": control_state,
         "hits": hits,
